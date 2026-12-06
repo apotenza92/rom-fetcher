@@ -16,7 +16,8 @@ Download the file for your system from the newest release on the Releases page.
   `romfetcher.exe`. Windows SmartScreen can show "Windows protected your PC", because the app is not
   signed. Click "More info", then "Run anyway".
 - **Linux x64, one file:** `ROMFetcher-<version>-linux-x64.AppImage`. Make it executable
-  (`chmod +x ROMFetcher-*.AppImage`), then open it.
+  (`chmod +x ROMFetcher-*.AppImage`), then open it. If the AppImage does not start, install FUSE
+  (the `fuse3` or `libfuse2` package), or run it with `--appimage-extract-and-run`.
 - **Linux x64, installed:** `ROMFetcher-<version>-linux-x64.tar.gz`. Extract it, then run
   `./install.sh`. The script puts ROMFetcher in `~/.local/bin` and in the application menu.
 

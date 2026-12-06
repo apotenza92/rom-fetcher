@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             build-essential clang libdbus-1-dev libfontconfig-dev libvulkan-dev \
             libx11-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libwayland-dev pkg-config
+            libxkbcommon-x11-dev libwayland-dev patchelf pkg-config
       - name: Install Rust
         shell: bash
         run: |
@@ -75,10 +75,28 @@ jobs:
           bin=target/${{ matrix.target }}/release
           mkdir -p out
 
+          # Some desktops do not have the keyboard libraries that the window needs.
+          # Copy them next to the program. The DT_RPATH applies only to romfetcher,
+          # so Prowlarr and Chrome continue to use the system libraries.
+          libs=""
+          for name in libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+            libs="$libs $(readlink -f "/usr/lib/x86_64-linux-gnu/$name")"
+          done
+          bundle_libs() {
+            mkdir -p "$1"
+            for lib in $libs; do
+              name="$(objdump -p "$lib" | awk '/SONAME/ {print $2}')"
+              install -m 644 "$lib" "$1/$name"
+              patchelf --set-rpath '$ORIGIN' "$1/$name"
+            done
+          }
+
           # A folder with an install script.
           dir="ROMFetcher-$version-linux-x64"
           mkdir -p "dist/$dir"
           cp "$bin/romfetcher" "$bin/romfetcher-cli" README.md packaging/linux/romfetcher.desktop packaging/linux/install.sh "dist/$dir/"
+          bundle_libs "dist/$dir/lib"
+          patchelf --force-rpath --set-rpath '$ORIGIN/lib:$ORIGIN/../lib/romfetcher' "dist/$dir/romfetcher"
           cp assets/icon-256.png "dist/$dir/romfetcher.png"
           chmod 755 "dist/$dir/romfetcher" "dist/$dir/romfetcher-cli" "dist/$dir/install.sh"
           tar -czf "out/$dir.tar.gz" -C dist "$dir"
@@ -87,6 +105,8 @@ jobs:
           app=dist/AppDir
           mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/256x256/apps"
           cp "$bin/romfetcher" "$bin/romfetcher-cli" "$app/usr/bin/"
+          bundle_libs "$app/usr/lib"
+          patchelf --force-rpath --set-rpath '$ORIGIN/../lib' "$app/usr/bin/romfetcher"
           cp packaging/linux/romfetcher.desktop "$app/romfetcher.desktop"
           cp packaging/linux/romfetcher.desktop "$app/usr/share/applications/"
           cp assets/icon-256.png "$app/romfetcher.png"
