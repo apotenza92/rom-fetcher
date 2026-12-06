@@ -13,7 +13,7 @@ Private project. Download only games that you have the right to use.
 | Source | Search | Download | Notes |
 | --- | --- | --- | --- |
 | Internet Archive (No-Intro and Redump sets) | Local index of 84 sets (about 61,000 files) | Direct, CRC32 and SHA-1 checked | Some sets need an archive.org login; ROMFetcher then opens the page. |
-| Vimm's Lair (wiki rating 4/5) | Site search | Browser only | Each game page has a Cloudflare human check. |
+| Vimm's Lair (wiki rating 4/5) | Site search | Direct, all discs of a game | Each game page has a Cloudflare human check. FlareSolverr (it comes with torrent search) passes it in the background, once for each session. Without FlareSolverr, ROMFetcher opens the page in the browser. |
 | Planet Emulation (wiki rating 4/5) | Site search | Direct | Hosts homebrew, public-domain and freely distributable titles only. |
 | Torrents through Prowlarr (optional) | All public English sites in Prowlarr with console and PC games (1337x, Knaben, The Pirate Bay and more) | Built-in client, your torrent app, or Prowlarr's client | See "Torrent search". |
 

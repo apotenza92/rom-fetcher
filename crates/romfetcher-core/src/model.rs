@@ -47,6 +47,10 @@ pub enum Fetch {
     /// Planet Emulation: load the page for a session cookie, then POST the
     /// ROM id to the download form.
     PlanetEmuForm { page_url: String, rom_id: String },
+    /// Vimm's Lair: the game page has a human check. FlareSolverr passes it
+    /// once for a session; then the page gives a download token for each
+    /// disc of the game.
+    VimmForm { page_url: String },
     /// The site needs a person (a human check or a login). ROMFetcher opens
     /// the page in the browser.
     Browser { reason: String },

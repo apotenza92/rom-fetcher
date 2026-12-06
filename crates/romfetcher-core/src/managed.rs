@@ -451,10 +451,32 @@ pub fn stop(paths: &AppPaths) {
     }
 }
 
-fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
-    let _ = settings;
+/// True when FlareSolverr runs, or ROMFetcher can start it.
+pub fn flaresolverr_available(paths: &AppPaths) -> bool {
+    flaresolverr_exe(&layout(paths)).exists() || port_answers(FLARESOLVERR_PORT)
+}
+
+/// Start ROMFetcher's FlareSolverr when it does not run, and wait until it
+/// answers. Prowlarr is not started.
+pub fn ensure_flaresolverr(paths: &AppPaths) -> anyhow::Result<()> {
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    if port_answers(FLARESOLVERR_PORT) {
+        return wait_flaresolverr(Duration::from_secs(120));
+    }
+    let l = layout(paths);
+    anyhow::ensure!(
+        flaresolverr_exe(&l).exists(),
+        "FlareSolverr is not installed. Turn on torrent search once to install it"
+    );
+    spawn_flaresolverr(&l);
+    wait_flaresolverr(Duration::from_secs(120))
+}
+
+/// Start the installed FlareSolverr. A FlareSolverr that already runs is
+/// used as it is.
+fn spawn_flaresolverr(l: &Layout) {
     let fs_exe = flaresolverr_exe(l);
-    // A FlareSolverr that already runs is used as it is.
     if fs_exe.exists() && !port_answers(FLARESOLVERR_PORT) {
         let mut cmd = Command::new(&fs_exe);
         cmd.env("PORT", FLARESOLVERR_PORT.to_string())
@@ -465,6 +487,11 @@ fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
             let _ = std::fs::write(l.root.join("flaresolverr.pid"), child.to_string());
         }
     }
+}
+
+fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
+    let _ = settings;
+    spawn_flaresolverr(l);
     let exe = prowlarr_exe(l);
     if !exe.exists() {
         anyhow::bail!("Prowlarr is not installed; run `romfetcher-cli prowlarr setup`");

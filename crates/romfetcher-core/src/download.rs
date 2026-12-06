@@ -10,11 +10,13 @@ use sha1::{Digest, Sha1};
 use crate::http;
 use crate::model::{Fetch, RomEntry};
 use crate::settings::sanitize_file_name;
-use crate::sources::planetemu;
+use crate::sources::{planetemu, vimm};
 
 #[derive(Debug)]
 pub enum Outcome {
-    Saved { path: PathBuf, verified: bool },
+    /// The saved files (one for each disc on some sites), and whether the
+    /// checksum was correct.
+    Saved(Vec<(PathBuf, bool)>),
     Cancelled,
 }
 
@@ -27,20 +29,58 @@ pub fn download(
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> anyhow::Result<Outcome> {
     let client = http::download_client();
-    let response = match &entry.fetch {
-        Fetch::Direct { url } => client.get(url).send()?,
+    let (requests, total) = match &entry.fetch {
+        Fetch::Direct { url } => (vec![client.get(url)], None),
         Fetch::PlanetEmuForm { page_url, .. } => {
             let page = client.get(page_url).send()?.error_for_status()?.text()?;
             let (rom_id, _) = planetemu::parse_download_form(&page)
                 .context("the Planet Emulation page has no download form")?;
-            client
+            let request = client
                 .post(format!("{}/download/rom", planetemu::BASE))
                 .header(reqwest::header::REFERER, page_url)
-                .form(&[("id", rom_id)])
-                .send()?
+                .form(&[("id", rom_id)]);
+            (vec![request], None)
+        }
+        Fetch::VimmForm { page_url } => {
+            let prepared = vimm::prepare_download(page_url)?;
+            (prepared.requests(&client), prepared.total())
         }
         Fetch::Browser { reason } => bail!("{reason} Open the page in the browser."),
     };
+    let single = requests.len() == 1;
+    let mut saved = Vec::new();
+    let mut offset = 0u64;
+    for request in requests {
+        let response = request.send()?;
+        let step = save_response(
+            response,
+            entry,
+            dir,
+            verify && single,
+            cancel,
+            &mut |done, part_total| progress(offset + done, total.or(part_total)),
+        )?;
+        match step {
+            Some((path, verified, bytes)) => {
+                offset += bytes;
+                saved.push((path, verified));
+            }
+            None => return Ok(Outcome::Cancelled),
+        }
+    }
+    Ok(Outcome::Saved(saved))
+}
+
+/// Save one response into `dir`. Gives the path, whether the checksum was
+/// correct and the bytes; `None` when the download was cancelled.
+fn save_response(
+    response: reqwest::blocking::Response,
+    entry: &RomEntry,
+    dir: &Path,
+    verify: bool,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> anyhow::Result<Option<(PathBuf, bool, u64)>> {
     let mut response = response.error_for_status()?;
     let content_type = response
         .headers()
@@ -76,7 +116,7 @@ pub fn download(
         if cancel.load(Ordering::Relaxed) {
             drop(file);
             let _ = std::fs::remove_file(&part_path);
-            return Ok(Outcome::Cancelled);
+            return Ok(None);
         }
         let n = match response.read(&mut buf) {
             Ok(0) => break,
@@ -129,10 +169,7 @@ pub fn download(
     }
 
     std::fs::rename(&part_path, &final_path)?;
-    Ok(Outcome::Saved {
-        path: final_path,
-        verified,
-    })
+    Ok(Some((final_path, verified, done)))
 }
 
 /// Download every part (disc) of a version into its platform folder.
@@ -166,11 +203,13 @@ pub fn download_version(
             cancel,
             &mut |d, t| progress(i, d, t),
         )? {
-            Outcome::Saved { path, verified } => saved.push(SavedFile {
-                path,
-                verified,
-                source: entry.source,
-            }),
+            Outcome::Saved(files) => {
+                saved.extend(files.into_iter().map(|(path, verified)| SavedFile {
+                    path,
+                    verified,
+                    source: entry.source,
+                }))
+            }
             Outcome::Cancelled => return Ok(VersionOutcome::Cancelled),
         }
     }

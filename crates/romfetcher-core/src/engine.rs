@@ -50,7 +50,7 @@ impl Engine {
         let archive = Arc::new(InternetArchive::new(paths.cache_dir.clone(), extra));
         let sources: Vec<Arc<dyn Source>> = vec![
             archive.clone(),
-            Arc::new(Vimm::new()),
+            Arc::new(Vimm::new(paths.clone())),
             Arc::new(PlanetEmu::new()),
         ];
         Engine {

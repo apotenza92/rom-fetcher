@@ -225,33 +225,29 @@ impl Render for TorrentPanel {
         let checking = sites_check
             .as_ref()
             .is_some_and(|s| s.lock().unwrap().running());
-        let sites_row = (on && managed).then(|| {
-            let m = main.clone();
-            h_flex()
-                .items_start()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_color(muted)
-                        .child(if checking {
+        let sites_row =
+            (on && managed).then(|| {
+                let m = main.clone();
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().text_sm().text_color(muted).child(
+                        if checking {
                             "Checking the sites\u{2026}"
                         } else {
                             "ROMFetcher checks the sites each day. It adds new public sites \
                              with console and PC games, and turns off sites that do not answer."
-                        }),
-                )
-                .child(
-                    Button::new("check-sites")
-                        .label("Check now")
-                        .small()
-                        .outline()
-                        .disabled(checking)
-                        .on_click(move |_, _, cx| m.update(cx, |m, cx| m.check_sites(cx))),
-                )
-        });
+                        },
+                    ))
+                    .child(
+                        Button::new("check-sites")
+                            .label("Check now")
+                            .small()
+                            .outline()
+                            .disabled(checking)
+                            .on_click(move |_, _, cx| m.update(cx, |m, cx| m.check_sites(cx))),
+                    )
+            });
 
         v_flex()
             .gap_3()
