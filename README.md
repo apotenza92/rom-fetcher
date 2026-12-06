@@ -47,7 +47,8 @@ the download folder, the preferred region (click to change it) and **Turn on tor
 
 ## Torrent search
 
-Torrent search is off until you turn it on. Then ROMFetcher does these steps:
+At its first start, the app sets up torrent search in the background. (If you turn torrent search off,
+it stays off.) ROMFetcher does these steps:
 
 1. It downloads Prowlarr from its GitHub releases into ROMFetcher's own data folder (about 120 MB).
 2. On Windows and Linux x64, it downloads FlareSolverr in the same way (about 380 MB). FlareSolverr gets past

@@ -252,8 +252,9 @@ impl Render for TorrentPanel {
         v_flex()
             .gap_3()
             .child(div().text_sm().text_color(muted).child(
-                "Torrent results come from public torrent sites. ROMFetcher installs Prowlarr \
-                 and FlareSolverr in its own folder. They run only while ROMFetcher is open.",
+                "Torrent results come from public torrent sites. At its first start, ROMFetcher \
+                 installs Prowlarr and FlareSolverr in its own folder. FlareSolverr also \
+                 passes the human check of Vimm's Lair. They run only while ROMFetcher is open.",
             ))
             .child(
                 h_flex()

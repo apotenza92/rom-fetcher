@@ -181,6 +181,19 @@ impl MainView {
             })
             .detach();
         }
+        // Torrent search (Prowlarr and FlareSolverr) comes with the app: the
+        // first start installs it in the background. FlareSolverr also
+        // passes the human check of Vimm's Lair. A user who turned torrent
+        // search off keeps it off.
+        if !settings.prowlarr.configured() && settings.source_enabled(SourceId::Prowlarr) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                this.update(cx, |this, cx| this.set_up_torrents(cx)).ok();
+            })
+            .detach();
+        }
         // Check the torrent sites once a day: add new sites, turn off the
         // sites that do not answer.
         cx.spawn(async move |this, cx| {
@@ -1146,10 +1159,19 @@ impl Render for MainView {
                         .p_8()
                         .gap_3()
                         .items_start()
-                        .child(div().text_color(muted).child("Torrent search is off."))
+                        .child(div().text_color(muted).child(if self.setup_running() {
+                            "ROMFetcher sets up torrent search. The first time, this takes a \
+                             few minutes."
+                        } else {
+                            "Torrent search is off."
+                        }))
                         .child(
                             Button::new("torrents-setup")
-                                .label("Torrent settings")
+                                .label(if self.setup_running() {
+                                    "Show the progress"
+                                } else {
+                                    "Torrent settings"
+                                })
                                 .small()
                                 .outline()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1228,7 +1250,9 @@ impl Render for MainView {
         } else {
             format!("ROM & ISO Sites ({})", self.games.len())
         };
-        let torrents_label = if !torrents_on {
+        let torrents_label = if self.setup_running() {
+            "Torrents (setting up\u{2026})".to_string()
+        } else if !torrents_on {
             "Torrents (off)".to_string()
         } else if self.torrents_pending {
             "Torrents \u{2026}".to_string()
