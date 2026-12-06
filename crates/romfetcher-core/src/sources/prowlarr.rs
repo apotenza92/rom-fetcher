@@ -20,6 +20,9 @@ use crate::settings::ProwlarrSettings;
 /// Newznab categories: Console (1000) and PC games (4050).
 pub const CATEGORIES: &[u32] = &[1000, 4050];
 
+/// The longest time that a search waits for one torrent site.
+pub const SITE_WAIT: Duration = Duration::from_secs(12);
+
 /// One torrent, merged across indexers.
 #[derive(Clone, Debug, Serialize)]
 pub struct TorrentHit {
@@ -161,26 +164,66 @@ impl Prowlarr {
             .into_iter()
             .take(2)
             .collect();
+        // Prowlarr answers a search only when its slowest site answers. So
+        // each site gets its own search, and a site that is slower than
+        // SITE_WAIT is left out of this search.
+        let ids: Vec<u32> = if indexers.is_empty() {
+            self.indexers()
+                .map(|list| {
+                    list.into_iter()
+                        .filter(|i| i.enable && i.protocol == "torrent")
+                        .filter_map(|i| u32::try_from(i.id).ok())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            indexers.to_vec()
+        };
+        let sites: Vec<Option<u32>> = if ids.is_empty() {
+            vec![None]
+        } else {
+            ids.into_iter().map(Some).collect()
+        };
         let answers: Vec<anyhow::Result<Vec<Release>>> = std::thread::scope(|scope| {
             let runs: Vec<_> = variants
                 .iter()
-                .map(|v| scope.spawn(move || self.search_once(v, indexers)))
+                .flat_map(|v| sites.iter().map(move |site| (v, *site)))
+                .map(|(v, site)| {
+                    scope.spawn(move || {
+                        let one: Vec<u32> = site.into_iter().collect();
+                        self.search_once(v, &one, SITE_WAIT)
+                    })
+                })
                 .collect();
             runs.into_iter().map(|r| r.join().unwrap()).collect()
         });
+        // Sites that are slow or fail are left out. The search fails only
+        // when no site answered.
         let mut releases = Vec::new();
         let mut first_error = None;
+        let mut answered = false;
         for answer in answers {
             match answer {
-                Ok(r) => releases.extend(r),
+                Ok(r) => {
+                    answered = true;
+                    releases.extend(r);
+                }
                 Err(e) => {
                     first_error.get_or_insert(e);
                 }
             }
         }
-        if releases.is_empty()
-            && let Some(e) = first_error
-        {
+        if !answered && let Some(e) = first_error {
+            let timed_out = e.chain().any(|c| {
+                c.downcast_ref::<reqwest::Error>()
+                    .is_some_and(|r| r.is_timeout())
+            });
+            if timed_out {
+                anyhow::bail!(
+                    "no torrent site answered in {} seconds",
+                    SITE_WAIT.as_secs()
+                );
+            }
             return Err(e);
         }
         let q = Query::new(query);
@@ -193,7 +236,12 @@ impl Prowlarr {
         Ok(merge(hits))
     }
 
-    fn search_once(&self, query: &str, indexers: &[u32]) -> anyhow::Result<Vec<Release>> {
+    fn search_once(
+        &self,
+        query: &str,
+        indexers: &[u32],
+        wait: Duration,
+    ) -> anyhow::Result<Vec<Release>> {
         let mut params: Vec<(&str, String)> = vec![
             ("query", query.to_string()),
             ("type", "search".into()),
@@ -203,6 +251,7 @@ impl Prowlarr {
         params.extend(indexers.iter().map(|i| ("indexerIds", i.to_string())));
         self.get("/api/v1/search")
             .query(&params)
+            .timeout(wait)
             .send()
             .context("Prowlarr did not answer")?
             .error_for_status()

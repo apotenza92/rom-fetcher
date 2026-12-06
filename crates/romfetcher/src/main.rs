@@ -152,6 +152,8 @@ struct MainView {
     sites_check: Option<SharedSetup>,
     /// The "Torrent settings" popup is open.
     torrents_open: bool,
+    /// The ROM & ISO sites found nothing, so the torrent sites were searched.
+    auto_torrents: bool,
     torrent_panel: Option<Entity<TorrentPanel>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
@@ -226,6 +228,7 @@ impl MainView {
             setup: None,
             sites_check: None,
             torrents_open: false,
+            auto_torrents: false,
             torrent_panel: None,
             ticking: false,
             _subscriptions: vec![subscription],
@@ -245,6 +248,7 @@ impl MainView {
         }
         // A new search replaces the old one; late answers for the old one are dropped.
         self.search_id += 1;
+        self.auto_torrents = false;
         self.last_query = query.clone();
         let id = self.search_id;
         self.searching = true;
@@ -289,6 +293,7 @@ impl MainView {
                 // Nothing on the ROM & ISO sites: try the torrent sites.
                 if this.games.is_empty() && this.torrents_on() {
                     this.tab = ResultsTab::Torrents;
+                    this.auto_torrents = true;
                     this.search_torrents(cx);
                 }
                 cx.notify();
@@ -513,11 +518,22 @@ impl MainView {
             return;
         }
         let title = format!("{} ({})", group.title, version.label());
+        let vimm = version
+            .parts
+            .iter()
+            .filter_map(|p| p.downloadable())
+            .any(|e| matches!(e.fetch, romfetcher_core::model::Fetch::VimmForm { .. }));
         let (id, cancel) = self.add_job(
             title,
-            JobState::Running {
-                done: 0,
-                total: None,
+            if vimm {
+                // The first Vimm download of a session passes its human
+                // check in the background (about 20 seconds).
+                JobState::Working("Opening the Vimm's Lair page\u{2026}".into())
+            } else {
+                JobState::Running {
+                    done: 0,
+                    total: None,
+                }
             },
         );
         let jobs = self.jobs.clone();
@@ -972,7 +988,7 @@ impl MainView {
                         el.child(
                             Button::new(("cancel", i))
                                 .label("Cancel")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
                         )
@@ -981,7 +997,7 @@ impl MainView {
                         el.child(
                             Button::new(("show", i))
                                 .label("Show")
-                                .xsmall()
+                                .small()
                                 .ghost()
                                 .on_click(move |_, _, cx| cx.reveal_path(&path)),
                         )
@@ -1073,10 +1089,20 @@ impl Render for MainView {
             ResultsTab::Sites if self.searching => Some("Searching ROM & ISO sites\u{2026}".into()),
             ResultsTab::Sites => self.games_status.clone().filter(|t| !t.is_empty()),
             ResultsTab::Torrents if self.torrents_pending => {
-                Some("Searching torrent sites\u{2026} This can take a minute.".into())
+                Some("Searching torrent sites\u{2026}".into())
             }
             ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
         };
+        if self.auto_torrents && self.tab == ResultsTab::Torrents {
+            list = list.child(
+                div()
+                    .px_4()
+                    .pt_3()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("No results found on ROM & ISO Sites, will search Torrents instead"),
+            );
+        }
         if let Some(text) = tab_status {
             list = list.child(
                 div()
