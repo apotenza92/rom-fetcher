@@ -482,6 +482,9 @@ fn spawn_flaresolverr(l: &Layout) {
         cmd.env("PORT", FLARESOLVERR_PORT.to_string())
             .env("HOST", "127.0.0.1")
             .env("HEADLESS", "true");
+        if let Some(lib) = newer_system_nssutil(&fs_exe) {
+            cmd.env("LD_PRELOAD", lib);
+        }
         if let Ok(child) = spawn_detached(cmd, &l.root.join("flaresolverr.log")) {
             STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = std::fs::write(l.root.join("flaresolverr.pid"), child.to_string());
@@ -584,6 +587,49 @@ fn wait_ready(client: &Prowlarr, limit: Duration) -> anyhow::Result<String> {
             Err(_) => std::thread::sleep(Duration::from_secs(2)),
         }
     }
+}
+
+/// FlareSolverr's Linux program bundles an old NSS (`libnssutil3.so`). On
+/// new Linux systems, Chrome mixes it with the newer system NSS and stops on
+/// every HTTPS page (FlareSolverr issue 1825). The fix is to load the system
+/// `libnssutil3.so` first. This gives its path when the system copy is newer
+/// than the bundled copy.
+fn newer_system_nssutil(fs_exe: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let bundled = fs_exe.parent()?.join("_internal").join("libnssutil3.so");
+    let bundled_version = nssutil_version(&std::fs::read(bundled).ok()?)?;
+    [
+        "/usr/lib/x86_64-linux-gnu/libnssutil3.so",
+        "/usr/lib64/libnssutil3.so",
+        "/usr/lib/libnssutil3.so",
+        "/lib/x86_64-linux-gnu/libnssutil3.so",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find_map(|path| {
+        let version = nssutil_version(&std::fs::read(&path).ok()?)?;
+        (version > bundled_version).then_some(path)
+    })
+}
+
+/// The highest `NSSUTIL_3.<n>` symbol version in a libnssutil3 file.
+fn nssutil_version(bytes: &[u8]) -> Option<u32> {
+    let marker = b"NSSUTIL_3.";
+    bytes
+        .windows(marker.len())
+        .enumerate()
+        .filter(|(_, w)| *w == marker)
+        .filter_map(|(i, _)| {
+            let digits: String = bytes[i + marker.len()..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .map(|b| *b as char)
+                .collect();
+            digits.parse().ok()
+        })
+        .max()
 }
 
 /// True when the ICU library is in a usual library folder.
@@ -701,6 +747,15 @@ fn prowlarr_asset_suffix() -> anyhow::Result<String> {
 
 /// The newest release asset whose name ends with `suffix`.
 fn release_asset(repo: &str, suffix: &str) -> anyhow::Result<(String, String)> {
+    // GitHub's API allows 60 requests an hour for each address. When it
+    // refuses, read the same release from the normal release page.
+    release_asset_api(repo, suffix).or_else(|api_error| {
+        release_asset_page(repo, suffix)
+            .with_context(|| format!("the GitHub API also failed: {api_error:#}"))
+    })
+}
+
+fn release_asset_api(repo: &str, suffix: &str) -> anyhow::Result<(String, String)> {
     let release: Value = crate::http::client()
         .get(format!(
             "https://api.github.com/repos/{repo}/releases/latest"
@@ -722,6 +777,50 @@ fn release_asset(repo: &str, suffix: &str) -> anyhow::Result<(String, String)> {
         })
         .find(|(name, _)| name.ends_with(suffix))
         .with_context(|| format!("{repo} has no release file for this system ({suffix})"))
+}
+
+/// The newest release from github.com pages: `releases/latest` moves to the
+/// tag of the newest release, and `expanded_assets` lists its files.
+fn release_asset_page(repo: &str, suffix: &str) -> anyhow::Result<(String, String)> {
+    let client = crate::http::client();
+    let latest = client
+        .get(format!("https://github.com/{repo}/releases/latest"))
+        .send()?
+        .error_for_status()?;
+    let tag = latest
+        .url()
+        .path()
+        .rsplit_once("/tag/")
+        .map(|(_, t)| t.to_string())
+        .context("GitHub did not give the newest release")?;
+    let html = client
+        .get(format!(
+            "https://github.com/{repo}/releases/expanded_assets/{tag}"
+        ))
+        .send()?
+        .error_for_status()?
+        .text()?;
+    parse_asset_links(&html, suffix)
+        .with_context(|| format!("{repo} {tag} has no release file for this system ({suffix})"))
+}
+
+/// The first download link in a GitHub release asset list whose file name
+/// ends with `suffix`: (file name, full URL).
+fn parse_asset_links(html: &str, suffix: &str) -> Option<(String, String)> {
+    html.split("href=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|href| href.contains("/releases/download/"))
+        .map(|href| {
+            let name = href.rsplit('/').next().unwrap_or(href).to_string();
+            let url = if href.starts_with('/') {
+                format!("https://github.com{href}")
+            } else {
+                href.to_string()
+            };
+            (name, url)
+        })
+        .find(|(name, _)| name.ends_with(suffix))
 }
 
 fn download_to(
@@ -917,8 +1016,9 @@ fn configure(
     };
     let post = |path: &str, body: &Value| send(reqwest::Method::POST, path, body);
 
-    let mut flare_tag: Option<i64> = None;
-    if flaresolverr {
+    // Link FlareSolverr to Prowlarr. When that fails, the setup continues
+    // without it: only the sites behind Cloudflare checks then fail.
+    let link_flaresolverr = || -> anyhow::Result<i64> {
         let existing = get("tag")?;
         let tag = existing
             .as_array()
@@ -930,7 +1030,6 @@ fn configure(
                 .as_i64()
                 .context("Prowlarr did not make the tag")?,
         };
-        flare_tag = Some(tag);
         let proxies = get("indexerProxy")?;
         let has = proxies
             .as_array()
@@ -957,7 +1056,25 @@ fn configure(
             }
             post("indexerProxy?forceSave=true", &proxy)?;
         }
-    }
+        Ok(tag)
+    };
+    let flare_tag: Option<i64> = if flaresolverr {
+        match link_flaresolverr() {
+            Ok(tag) => Some(tag),
+            Err(e) => {
+                on(SetupEvent::Begin {
+                    step: Step::Sites,
+                    text: format!(
+                        "FlareSolverr does not work ({}). Sites behind Cloudflare checks will fail",
+                        short_reason(&format!("{e:#}"))
+                    ),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let existing = get("indexer")?;
     let existing: Vec<Value> = existing
@@ -1192,6 +1309,26 @@ mod tests {
                 "categories": cats.iter().map(|c| json!({ "id": c })).collect::<Vec<_>>()
             }
         })
+    }
+
+    #[test]
+    fn reads_the_nssutil_version() {
+        let bytes = b"\0NSSUTIL_3.12\0NSSUTIL_3.108\0NSSUTIL_3.94\0NSSUTIL_3.x\0";
+        assert_eq!(nssutil_version(bytes), Some(108));
+        assert_eq!(nssutil_version(b"nothing"), None);
+    }
+
+    #[test]
+    fn reads_release_links_from_the_release_page() {
+        let html = r#"<a href="/P/P/releases/download/v2/P.master.2.linux-musl-core-x64.tar.gz">
+            <a href="/P/P/releases/download/v2/P.master.2.linux-core-x64.tar.gz">"#;
+        let (name, url) = parse_asset_links(html, ".linux-core-x64.tar.gz").unwrap();
+        assert_eq!(name, "P.master.2.linux-core-x64.tar.gz");
+        assert_eq!(
+            url,
+            "https://github.com/P/P/releases/download/v2/P.master.2.linux-core-x64.tar.gz"
+        );
+        assert!(parse_asset_links(html, ".windows-core-x64.zip").is_none());
     }
 
     #[test]
