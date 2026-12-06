@@ -2,6 +2,11 @@
 
 ROMFetcher searches several ROM sites at the same time. It merges duplicate files, gives one clean
 row for each game, and downloads the version for your preferred region into your own folders.
+It is also a companion for [Quiver Launcher](https://github.com/QuiverLauncher/quiver-launcher): it gets
+the game files that Quiver ports need, checked against Quiver's own checksums.
+
+ROMFetcher has no window. Use it from a terminal (`romfetcher-cli`), from an AI agent (MCP server), or let
+it run beside Quiver (`romfetcher-cli quiver watch`, with desktop notifications).
 
 Private project. Download only games that you have the right to use.
 
@@ -39,10 +44,6 @@ Smart search accepts word prefixes (`mario wor`), small typos (`castlevania symp
 
 - `crates/romfetcher-core`: search, parsing, deduplication, settings and downloads. No UI.
 - `crates/romfetcher-cli`: the `romfetcher-cli` command and its MCP server.
-- `crates/romfetcher`: the GPUI desktop app.
-- `crates/ztracing-shim`: an Apache-2.0 replacement for Zed's GPL tracing facade (as in Butter Paper).
-
-GPUI and GPUI Component use the same pinned forks as Butter Paper (`apotenza92/zed`, `apotenza92/gpui-kit`).
 
 ## CLI
 
@@ -57,15 +58,58 @@ romfetcher-cli settings set platform_dir.gba D:/ROMs/GBA
 romfetcher-cli index --refresh
 ```
 
-The CLI, the MCP server and the desktop app share one settings file and cache. Set `ROMFETCHER_HOME` to use
+The CLI and the MCP server share one settings file and cache. Set `ROMFETCHER_HOME` to use
 another folder (for tests).
+
+## Quiver Launcher companion
+
+Quiver Launcher has no plugin system, and it never downloads game files itself. Its catalog lists, for each
+port, the file it needs (`launcher.setupFiles`) and the SHA-1 or CRC32 of each dump it accepts. At Play,
+Quiver looks for the file in your copy folders (Settings, `copyFolders`) and in usual places such as
+Downloads, and checks it.
+
+ROMFetcher uses that:
+
+1. It reads Quiver's `library.json`, `installs.json`, `catalog.json` and `settings.json`. It never writes them.
+2. For each app in the library that still needs a file, it finds candidates on archive.org: first by the
+   No-Intro name in the dump label (`GoldenEye 007 (USA).z64`), then by title, platform and region.
+3. It downloads a candidate, unpacks the .zip or .7z, and compares the file's SHA-1, SHA-256 or CRC32 with
+   Quiver's list (N64 ROMs in big-endian order, as Quiver does). Files that do not match are deleted.
+4. It saves a matching file in Quiver's copy folder for that console (`<folder>/<platform>/`), or in
+   ROMFetcher's download folder when Quiver has none. Quiver finds it when you press Play.
+
+```sh
+romfetcher-cli quiver status     # what each port needs: given, ready, missing or wrong
+romfetcher-cli quiver sync       # get every missing file once
+romfetcher-cli quiver watch      # keep running; get files when the Quiver library changes
+romfetcher-cli                   # the same as `quiver watch`
+```
+
+`watch` checks Quiver's files every 5 seconds and shows a desktop notification when it starts and ends a
+download. A file that failed is tried again after one hour. ROMFetcher finds Quiver's data folder in
+`%APPDATA%\com.quiverlauncher.app` (Windows), `~/Library/Application Support/com.quiverlauncher.app`
+(macOS) or `~/.local/share/com.quiverlauncher.app` (Linux, and the Flatpak's folder). For a portable Quiver,
+run `romfetcher-cli settings set quiver_data_dir <folder>`.
+
+Ports that need a folder of game files (for example Xbox or PC ports) are not supported.
+
+### Install ROMFetcher with Quiver
+
+A tag such as `v0.1.0` starts the release workflow. It publishes `ROMFetcher-windows-x64.zip`,
+`ROMFetcher-macos-arm64.tar.gz`, `ROMFetcher-macos-x64.tar.gz` and `ROMFetcher-linux-x64.tar.gz`. Quiver
+reads the system and processor from these names.
+
+1. In Quiver, open Settings → Advanced and add a GitHub token with read access to this private repository.
+2. Add an app, choose **From a git repository**, and enter `apotenza92/rom-fetcher`.
+3. Press Play on ROMFetcher. It runs `quiver watch` in a terminal window.
 
 ## MCP server for AI agents
 
 `romfetcher-cli mcp` runs a Model Context Protocol server on standard input and output. `romfetcher-cli mcp-config`
 prints the client configuration with the full path of the executable.
 
-Tools: `search_roms`, `download_rom`, `list_platforms`, `get_settings`, `update_setting`.
+Tools: `search_roms`, `download_rom`, `quiver_status`, `quiver_fetch`, `list_platforms`, `get_settings`,
+`update_setting`. Quiver itself cannot start an agent; an agent uses these tools only when you ask it.
 
 Example with Claude Code:
 
@@ -77,5 +121,5 @@ claude mcp add romfetcher -- /path/to/romfetcher-cli mcp
 
 ```sh
 cargo test -p romfetcher-core -p romfetcher-cli
-cargo build --release -p romfetcher -p romfetcher-cli
+cargo build --release -p romfetcher-cli
 ```

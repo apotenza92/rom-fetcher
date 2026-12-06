@@ -146,6 +146,9 @@ pub fn set_setting(settings: &mut Settings, key: &str, value: &str) -> anyhow::R
         "group_versions" => settings.group_versions = flag()?,
         "sort_by_platform" => settings.sort_by_platform = flag()?,
         "verify_downloads" => settings.verify_downloads = flag()?,
+        "quiver_data_dir" => {
+            settings.quiver_data_dir = (!value.trim().is_empty()).then(|| PathBuf::from(value))
+        }
         _ if key.starts_with("platform_dir.") => {
             let id = &key["platform_dir.".len()..];
             let platform = Platform::from_id(id)

@@ -252,21 +252,31 @@ impl Platform {
     /// Find the platform for a site label such as `GameCube`, `SNES` or
     /// `nintendo-super-nintendo-entertainment-system-sfc`.
     pub fn from_label(label: &str) -> Platform {
-        let lower = label.trim().to_ascii_lowercase();
+        let words = |text: &str| {
+            text.to_ascii_lowercase()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let label = words(label);
         // Exact alias first.
         if let Some(info) = PLATFORMS
             .iter()
-            .find(|i| i.aliases.contains(&lower.as_str()))
+            .find(|i| i.aliases.iter().any(|a| words(a) == label))
         {
             return Platform(info.id);
         }
-        // Then the longest alias contained in the label, so that
-        // "game boy color" wins over "game boy".
+        // Then the longest alias that is a run of whole words in the label,
+        // so that "super nintendo entertainment system" wins over
+        // "nintendo entertainment system", and "game boy color" over "game boy".
+        let padded = format!(" {label} ");
         let mut best: Option<(&PlatformInfo, usize)> = None;
         for info in PLATFORMS {
             for alias in info.aliases {
-                if alias.len() >= 4
-                    && lower.contains(alias)
+                let alias = words(alias);
+                if alias.len() >= 3
+                    && padded.contains(&format!(" {alias} "))
                     && best.is_none_or(|(_, len)| alias.len() > len)
                 {
                     best = Some((info, alias.len()));
@@ -298,6 +308,12 @@ mod tests {
             "gbc"
         );
         assert_eq!(Platform::from_label("amstrad-cpc-games-dsk").0, "cpc");
+        assert_eq!(
+            Platform::from_label("nintendo-super-nintendo-entertainment-system").0,
+            "snes"
+        );
+        assert_eq!(Platform::from_label("og xbox").0, "xbox");
+        assert_eq!(Platform::from_label("n64").0, "n64");
         assert_eq!(Platform::from_label("Mystery Box").0, "other");
     }
 }

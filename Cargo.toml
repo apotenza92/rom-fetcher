@@ -1,58 +1,18 @@
 [workspace]
 resolver = "3"
-members = ["crates/romfetcher", "crates/romfetcher-cli", "crates/romfetcher-core", "crates/ztracing-shim"]
-default-members = ["crates/romfetcher"]
+members = ["crates/romfetcher-cli", "crates/romfetcher-core"]
+default-members = ["crates/romfetcher-cli"]
 
 [workspace.lints.clippy]
 too_many_arguments = "allow"
-type_complexity = "allow"
 
-# GPUI comes from the apotenza92/zed fork (the same pins as Butter Paper).
-# gpui-component names the upstream Zed URL too, so every Zed crate is
-# redirected to the fork to keep a single GPUI.
-[patch."https://github.com/zed-industries/zed"]
-# Zed's tracing facade is GPL; this Apache shim replaces it.
-ztracing = { path = "crates/ztracing-shim" }
-collections = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-derive_refineable = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui = { version = "=0.2.2", git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_apple = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_linux = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_macos = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_macros = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_platform = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_shared_string = { version = "=0.1.0", git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_util = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_web = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_wgpu = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-gpui_windows = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-http_client = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-media = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-perf = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-refineable = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-scheduler = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-sum_tree = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-util_macros = { git = "https://github.com/apotenza92/zed", rev = "76141bce2cd54e0db9a48403edbd6909962b35a7" }
-
-# The fork's own crates name ztracing within its workspace; replace it there too.
-[patch."https://github.com/apotenza92/zed"]
-ztracing = { path = "crates/ztracing-shim" }
-
-# No debug info keeps linking GPUI within small machines' memory.
 [profile.dev]
 debug = 0
 strip = "symbols"
 
-# Dependencies (GPUI above all) are optimised even in debug builds, so a debug
-# build renders at full frame rate. The app crates stay quick to rebuild.
+# Dependencies (hashing, decompression) are optimised even in debug builds.
 [profile.dev.package."*"]
 opt-level = 3
-
-[profile.dev.package.romfetcher]
-opt-level = 1
-
-[profile.dev.package.romfetcher-core]
-opt-level = 1
 
 [profile.test]
 debug = 0

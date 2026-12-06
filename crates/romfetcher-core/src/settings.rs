@@ -31,6 +31,9 @@ pub struct Settings {
     /// Check CRC32 or SHA-1 after a download when the source gives one.
     pub verify_downloads: bool,
     pub max_parallel_downloads: usize,
+    /// Quiver Launcher's data folder, when it is not in the standard place
+    /// (for example a portable copy).
+    pub quiver_data_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +77,7 @@ impl Default for Settings {
             extra_archive_items: Vec::new(),
             verify_downloads: true,
             max_parallel_downloads: 2,
+            quiver_data_dir: None,
         }
     }
 }
@@ -216,8 +220,10 @@ mod tests {
 
     #[test]
     fn target_dir_uses_platform_override() {
-        let mut s = Settings::default();
-        s.download_dir = PathBuf::from("/dl");
+        let mut s = Settings {
+            download_dir: PathBuf::from("/dl"),
+            ..Settings::default()
+        };
         assert_eq!(
             s.target_dir(Platform("gba")),
             PathBuf::from("/dl").join("Game Boy Advance")

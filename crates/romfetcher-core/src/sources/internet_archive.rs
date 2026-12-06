@@ -222,6 +222,21 @@ impl InternetArchive {
         Ok(self.rows.lock().unwrap().clone().unwrap_or_default())
     }
 
+    /// Files whose name without extension is `stem` (case does not matter),
+    /// for example `GoldenEye 007 (USA)`.
+    pub fn find_by_name(&self, stem: &str) -> anyhow::Result<Vec<RomEntry>> {
+        let rows = self.rows()?;
+        let wanted = strip_extension(stem).trim().to_lowercase();
+        Ok(rows
+            .iter()
+            .filter(|row| {
+                let base = row.file.name.rsplit('/').next().unwrap_or(&row.file.name);
+                strip_extension(base).to_lowercase() == wanted
+            })
+            .map(to_entry)
+            .collect())
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.rows.lock().unwrap().is_some()
     }

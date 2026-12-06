@@ -1,9 +1,10 @@
 //! `romfetcher-cli`: ROMFetcher for scripts and AI agents.
 //!
-//! The CLI and the desktop app use the same settings file, cache and
+//! The CLI and the MCP server use the same settings file, cache and
 //! download folders.
 
 mod mcp;
+mod quiver_cmd;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -26,10 +27,20 @@ USAGE:
       keys: download_dir, regions (for example usa,europe,japan), group_versions,
             sort_by_platform, verify_downloads, platform_dir.<platform id>,
             hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>,
-            source.<internet-archive|vimm|planet-emu>
+            source.<internet-archive|vimm|planet-emu>, quiver_data_dir
   romfetcher-cli index [--refresh]
+
+  romfetcher-cli quiver status [--json]      what Quiver Launcher ports need
+  romfetcher-cli quiver sync [--all] [--json] [--no-notify]
+      get each missing game file, check it against Quiver's checksums and save it
+      in Quiver's copy folder; --all includes optional files
+  romfetcher-cli quiver watch [--all] [--interval SECONDS] [--no-notify]
+      run sync each time the Quiver library changes (keep it running)
+
   romfetcher-cli mcp                 run the MCP server on stdin and stdout
   romfetcher-cli mcp-config          print an MCP client configuration
+
+With no command, romfetcher-cli runs `quiver watch`.
 
 Set ROMFETCHER_HOME to keep settings and cache in another folder.";
 
@@ -41,6 +52,9 @@ struct Args {
     dir: Option<PathBuf>,
     json: bool,
     refresh: bool,
+    all: bool,
+    notify: bool,
+    interval: u64,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -52,6 +66,9 @@ fn parse_args() -> anyhow::Result<Args> {
         dir: None,
         json: false,
         refresh: false,
+        all: false,
+        notify: true,
+        interval: 5,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -63,6 +80,13 @@ fn parse_args() -> anyhow::Result<Args> {
             "--dir" => args.dir = Some(PathBuf::from(value()?)),
             "--json" => args.json = true,
             "--refresh" => args.refresh = true,
+            "--all" => args.all = true,
+            "--no-notify" => args.notify = false,
+            "--interval" => {
+                args.interval = value()?
+                    .parse()
+                    .context("--interval needs a number of seconds")?
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -87,7 +111,27 @@ fn run() -> anyhow::Result<()> {
     let command = args.positional.first().map(String::as_str).unwrap_or("");
     let rest = args.positional.get(1..).unwrap_or_default().join(" ");
 
+    // With no command (for example when Quiver Launcher starts it), watch
+    // Quiver's library and get the files its ports need.
+    let (command, quiver_sub) = match command {
+        "" => {
+            eprintln!("ROMFetcher: run `romfetcher-cli --help` for all commands.");
+            ("quiver", "watch")
+        }
+        c => (c, args.positional.get(1).map(String::as_str).unwrap_or("")),
+    };
     match command {
+        "quiver" => quiver_cmd::run(
+            quiver_sub,
+            &paths,
+            &settings,
+            &quiver_cmd::Options {
+                json: args.json,
+                include_optional: args.all,
+                notify: args.notify && !args.json,
+                interval: std::time::Duration::from_secs(args.interval.max(1)),
+            },
+        ),
         "mcp" => mcp::serve(paths),
         "mcp-config" => {
             let exe = std::env::current_exe()?;

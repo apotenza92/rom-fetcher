@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use romfetcher_core::api::{self, find_version, game_view};
 use romfetcher_core::download::{VersionOutcome, download_version};
+use romfetcher_core::quiver;
 use romfetcher_core::{AppPaths, Engine, GameGroup, Settings};
 use serde_json::{Value, json};
 
@@ -42,7 +43,7 @@ pub fn serve(paths: AppPaths) -> anyhow::Result<()> {
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
                 let replies: Vec<Value> = batch.iter().filter_map(|m| server.handle(m)).collect();
-                (!replies.is_empty()).then(|| Value::Array(replies))
+                (!replies.is_empty()).then_some(Value::Array(replies))
             }
             Ok(message) => server.handle(&message),
             Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
@@ -85,6 +86,24 @@ fn tools() -> Value {
                     "directory": { "type": "string", "description": "Optional folder that replaces the configured download folder." }
                 },
                 "required": ["id"]
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
+        },
+        {
+            "name": "quiver_status",
+            "description": "List the apps in the user's Quiver Launcher library that need a game file (a ROM or disc image), and whether each one is given, ready, missing or wrong.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "quiver_fetch",
+            "description": "Get the missing game files for Quiver Launcher ports: find each on archive.org, check it against the checksums Quiver accepts, and save it in Quiver's copy folder, where Quiver finds it at Play. Give 'app' to do one app only (name or id). Ask the user before fetching for apps they did not mention.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app": { "type": "string", "description": "Optional app name or id from quiver_status." },
+                    "include_optional": { "type": "boolean", "description": "Also get optional files." }
+                }
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         },
@@ -170,6 +189,8 @@ impl Server {
                 "settings_file": self.paths.settings_file,
             })),
             "update_setting" => self.update_setting(&args),
+            "quiver_status" => self.quiver_status(),
+            "quiver_fetch" => self.quiver_fetch(&args),
             _ => Err(anyhow::anyhow!("unknown tool {name}")),
         };
         match result {
@@ -271,6 +292,64 @@ impl Server {
             })),
             VersionOutcome::Cancelled => Err(anyhow::anyhow!("the download was cancelled")),
         }
+    }
+
+    fn quiver_dir(&self) -> anyhow::Result<std::path::PathBuf> {
+        quiver::data_dir(&self.settings).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Quiver Launcher's data folder was not found; set quiver_data_dir with update_setting"
+            )
+        })
+    }
+
+    fn quiver_status(&self) -> anyhow::Result<Value> {
+        let dir = self.quiver_dir()?;
+        let needs = quiver::needs(&dir, &self.settings)?;
+        Ok(json!({ "quiver_data": dir, "needs": needs }))
+    }
+
+    fn quiver_fetch(&mut self, args: &Value) -> anyhow::Result<Value> {
+        let dir = self.quiver_dir()?;
+        let app = args
+            .get("app")
+            .and_then(Value::as_str)
+            .map(str::to_lowercase);
+        let optional = args
+            .get("include_optional")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let needs = quiver::needs(&dir, &self.settings)?;
+        let staging = self.paths.cache_dir.join("quiver-staging");
+        let cancel = AtomicBool::new(false);
+        let mut results = Vec::new();
+        for need in needs.iter().filter(|n| {
+            n.wants_download()
+                && (n.required || optional)
+                && app.as_deref().is_none_or(|a| {
+                    n.app_id.to_lowercase() == a || n.app_name.to_lowercase().contains(a)
+                })
+        }) {
+            let result = quiver::fetch(
+                need,
+                &self.engine,
+                &self.settings,
+                &staging,
+                &cancel,
+                &mut |_| {},
+            );
+            results.push(match result {
+                Ok(f) => json!({ "app": need.app_name, "file": need.setup.label, "ok": true, "path": f.path, "checksum": f.checksum }),
+                Err(e) => json!({ "app": need.app_name, "file": need.setup.label, "ok": false, "error": format!("{e:#}") }),
+            });
+        }
+        if results.is_empty() {
+            return Ok(
+                json!({ "message": "Nothing to get: no matching app needs a missing file." }),
+            );
+        }
+        Ok(
+            json!({ "results": results, "note": "Quiver finds saved files when the user presses Play." }),
+        )
     }
 
     fn update_setting(&mut self, args: &Value) -> anyhow::Result<Value> {

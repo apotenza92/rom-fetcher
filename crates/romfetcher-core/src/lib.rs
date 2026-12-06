@@ -1,7 +1,7 @@
 //! ROMFetcher core: search several ROM sites, merge duplicate files, rank
 //! versions by the user's region preference and download with checks.
 //!
-//! This crate has no UI. The GPUI app and the `romfetcher-cli` tool use it.
+//! This crate has no UI. The `romfetcher-cli` tool and its MCP server use it.
 
 pub mod api;
 pub mod download;
@@ -11,9 +11,11 @@ pub mod http;
 pub mod model;
 pub mod naming;
 pub mod platform;
+pub mod quiver;
 pub mod search;
 pub mod settings;
 pub mod sources;
+pub mod unpack;
 
 pub use engine::{Engine, SearchOutcome};
 pub use group::{GameGroup, Version};
