@@ -2,11 +2,9 @@
 
 ROMFetcher searches several ROM sites at the same time. It merges duplicate files, gives one clean
 row for each game, and downloads the version for your preferred region into your own folders.
-It is also a companion for [Quiver Launcher](https://github.com/QuiverLauncher/quiver-launcher): it gets
-the game files that Quiver ports need, checked against Quiver's own checksums.
+It can also search torrent sites through its own Prowlarr and FlareSolverr.
 
-ROMFetcher has no window. Use it from a terminal (`romfetcher-cli`), from an AI agent (MCP server), or let
-it run beside Quiver (`romfetcher-cli quiver watch`, with desktop notifications).
+Use the window (`romfetcher`), a terminal (`romfetcher-cli`) or an AI agent (MCP server).
 
 Private project. Download only games that you have the right to use.
 
@@ -17,6 +15,7 @@ Private project. Download only games that you have the right to use.
 | Internet Archive (No-Intro and Redump sets) | Local index of 84 sets (about 61,000 files) | Direct, CRC32 and SHA-1 checked | Some sets need an archive.org login; ROMFetcher then opens the page. |
 | Vimm's Lair (wiki rating 4/5) | Site search | Browser only | Each game page has a Cloudflare human check. |
 | Planet Emulation (wiki rating 4/5) | Site search | Direct | Hosts homebrew, public-domain and freely distributable titles only. |
+| Torrents through Prowlarr (optional) | Knaben, The Pirate Bay, LimeTorrents, Nyaa.si, 1337x | Built-in client, your torrent app, or Prowlarr's client | See "Torrent search". |
 
 The site list comes from the 4-dot sites on the Emulation General Wiki
 [ROM & ISO sites](https://emulation.gametechwiki.com/index.php/ROM_%26_ISO_sites) page (checked 2026-12-06).
@@ -40,10 +39,53 @@ Add more sets with the `extra_archive_items` setting.
 Smart search accepts word prefixes (`mario wor`), small typos (`castlevania symphny`), Roman numerals
 (`final fantasy 7`), joined words (`megaman 2`) and initials (`smw`, `ff7`, `loz`).
 
+## The window
+
+The window has a search box and one list. Each game row shows the best version for your region and has a
+**Download** button. Torrent results come after the games. The bar at the bottom has the three settings:
+the download folder, the preferred region (click to change it) and **Turn on torrent search**.
+
+## Torrent search
+
+Torrent search is off until you turn it on. Then ROMFetcher does these steps:
+
+1. It downloads Prowlarr from its GitHub releases into ROMFetcher's own data folder (about 120 MB).
+2. On Windows and Linux x64, it downloads FlareSolverr in the same way (about 380 MB). FlareSolverr gets past
+   Cloudflare checks. FlareSolverr has no macOS program, so on macOS the indexers behind those checks
+   (1337x, LimeTorrents) are left out.
+3. It starts both programs on 127.0.0.1 only (Prowlarr on port 9697, FlareSolverr on port 8192), and adds
+   five public indexers: Knaben, The Pirate Bay, LimeTorrents, Nyaa.si and 1337x.
+4. It starts them again when needed, and stops them when the window closes.
+
+Nothing outside ROMFetcher's folder is changed, and ROMFetcher needs no Docker and no server. Open
+http://127.0.0.1:9697 while the programs run to add more indexers.
+
+Torrent titles are cleaned (`Super.Mario.3D.World.USA.WiiU-PoWeRUp` gives `Super Mario 3D World`), each gets
+a platform, packs (full sets) are marked, and equal torrents from different indexers become one row.
+
+What happens with a torrent (setting `torrent.action`):
+
+- `builtin` (default): ROMFetcher downloads it with its own client (librqbit). From a pack it can get one
+  file, for example `GoldenEye 007 (USA).zip` from a full No-Intro set (CLI and MCP: `--file NAME`).
+- `open`: the magnet link or .torrent file opens in your torrent app. The window does this for packs.
+- `prowlarr`: Prowlarr sends it to its own download client.
+
+CAUTION: The built-in client connects to other peers from your own internet address. Set
+`torrent.bind_interface` to a VPN network adapter (Linux and macOS), or use `open` with a torrent app that
+uses a VPN. Some internet providers block torrent sites by DNS; Prowlarr then cannot reach those indexers.
+
+To use a Prowlarr that you already run, enter its URL and API key:
+`romfetcher-cli prowlarr connect https://prowlarr.example.com --key KEY`.
+
 ## Crates
 
-- `crates/romfetcher-core`: search, parsing, deduplication, settings and downloads. No UI.
+- `crates/romfetcher`: the GPUI window.
+- `crates/romfetcher-core`: search, parsing, deduplication, settings, downloads, torrents and the managed
+  Prowlarr. No UI.
 - `crates/romfetcher-cli`: the `romfetcher-cli` command and its MCP server.
+- `crates/ztracing-shim`: an Apache-2.0 replacement for Zed's GPL tracing facade (as in Butter Paper).
+
+GPUI and GPUI Component use the same pinned forks as Butter Paper (`apotenza92/zed`, `apotenza92/gpui-kit`).
 
 ## CLI
 
@@ -56,60 +98,27 @@ romfetcher-cli settings set regions usa,europe,japan
 romfetcher-cli settings set download_dir D:/ROMs
 romfetcher-cli settings set platform_dir.gba D:/ROMs/GBA
 romfetcher-cli index --refresh
+
+romfetcher-cli prowlarr setup                          # turn on torrent search
+romfetcher-cli search "mario kart wii"                 # torrents are listed as t1, t2, ...
+romfetcher-cli download "mario kart wii" --pick t1     # built-in client
+romfetcher-cli files "no-intro nintendo 64" --pick t1  # list the files in a pack
+romfetcher-cli download "no-intro nintendo 64" --pick t1 --file "GoldenEye 007 (USA)"
+romfetcher-cli download "mario kart wii" --pick t1 --open   # open in your torrent app
+romfetcher-cli torrent "magnet:?xt=..." --list         # any magnet link or .torrent URL
 ```
 
-The CLI and the MCP server share one settings file and cache. Set `ROMFETCHER_HOME` to use
+The window, the CLI and the MCP server share one settings file and cache. Set `ROMFETCHER_HOME` to use
 another folder (for tests).
-
-## Quiver Launcher companion
-
-Quiver Launcher has no plugin system, and it never downloads game files itself. Its catalog lists, for each
-port, the file it needs (`launcher.setupFiles`) and the SHA-1 or CRC32 of each dump it accepts. At Play,
-Quiver looks for the file in your copy folders (Settings, `copyFolders`) and in usual places such as
-Downloads, and checks it.
-
-ROMFetcher uses that:
-
-1. It reads Quiver's `library.json`, `installs.json`, `catalog.json` and `settings.json`. It never writes them.
-2. For each app in the library that still needs a file, it finds candidates on archive.org: first by the
-   No-Intro name in the dump label (`GoldenEye 007 (USA).z64`), then by title, platform and region.
-3. It downloads a candidate, unpacks the .zip or .7z, and compares the file's SHA-1, SHA-256 or CRC32 with
-   Quiver's list (N64 ROMs in big-endian order, as Quiver does). Files that do not match are deleted.
-4. It saves a matching file in Quiver's copy folder for that console (`<folder>/<platform>/`), or in
-   ROMFetcher's download folder when Quiver has none. Quiver finds it when you press Play.
-
-```sh
-romfetcher-cli quiver status     # what each port needs: given, ready, missing or wrong
-romfetcher-cli quiver sync       # get every missing file once
-romfetcher-cli quiver watch      # keep running; get files when the Quiver library changes
-romfetcher-cli                   # the same as `quiver watch`
-```
-
-`watch` checks Quiver's files every 5 seconds and shows a desktop notification when it starts and ends a
-download. A file that failed is tried again after one hour. ROMFetcher finds Quiver's data folder in
-`%APPDATA%\com.quiverlauncher.app` (Windows), `~/Library/Application Support/com.quiverlauncher.app`
-(macOS) or `~/.local/share/com.quiverlauncher.app` (Linux, and the Flatpak's folder). For a portable Quiver,
-run `romfetcher-cli settings set quiver_data_dir <folder>`.
-
-Ports that need a folder of game files (for example Xbox or PC ports) are not supported.
-
-### Install ROMFetcher with Quiver
-
-A tag such as `v0.1.0` starts the release workflow. It publishes `ROMFetcher-windows-x64.zip`,
-`ROMFetcher-macos-arm64.tar.gz`, `ROMFetcher-macos-x64.tar.gz` and `ROMFetcher-linux-x64.tar.gz`. Quiver
-reads the system and processor from these names.
-
-1. In Quiver, open Settings → Advanced and add a GitHub token with read access to this private repository.
-2. Add an app, choose **From a git repository**, and enter `apotenza92/rom-fetcher`.
-3. Press Play on ROMFetcher. It runs `quiver watch` in a terminal window.
 
 ## MCP server for AI agents
 
 `romfetcher-cli mcp` runs a Model Context Protocol server on standard input and output. `romfetcher-cli mcp-config`
 prints the client configuration with the full path of the executable.
 
-Tools: `search_roms`, `download_rom`, `quiver_status`, `quiver_fetch`, `list_platforms`, `get_settings`,
-`update_setting`. Quiver itself cannot start an agent; an agent uses these tools only when you ask it.
+Tools: `search_roms`, `download_rom`, `list_torrent_files`, `list_platforms`, `get_settings`,
+`update_setting`. An agent uses these tools only when you ask it. `get_settings` does not show the
+Prowlarr API key.
 
 Example with Claude Code:
 
@@ -121,5 +130,5 @@ claude mcp add romfetcher -- /path/to/romfetcher-cli mcp
 
 ```sh
 cargo test -p romfetcher-core -p romfetcher-cli
-cargo build --release -p romfetcher-cli
+cargo build --release -p romfetcher -p romfetcher-cli
 ```

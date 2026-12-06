@@ -4,7 +4,7 @@
 //! download folders.
 
 mod mcp;
-mod quiver_cmd;
+mod torrent_cmd;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -21,26 +21,30 @@ USAGE:
   romfetcher-cli search <query> [--platform ID] [--limit N] [--json]
   romfetcher-cli download <query> [--platform ID] [--pick ID] [--dir PATH] [--json]
       --pick 3 downloads the best version of result 3; --pick 3.2 its second version.
+      --pick t2 gets torrent 2: add --file NAME to get one file from a pack,
+      --open to open it in your torrent app, --send to send it to Prowlarr's client.
+  romfetcher-cli files <query> --pick t2 [--json]   list the files in a torrent
+  romfetcher-cli torrent <magnet or .torrent URL> [--file NAME] [--list] [--open] [--dir PATH]
+      get any torrent with the same actions
   romfetcher-cli platforms [--json]
   romfetcher-cli settings [--json]
   romfetcher-cli settings set <key> <value>
       keys: download_dir, regions (for example usa,europe,japan), group_versions,
             sort_by_platform, verify_downloads, platform_dir.<platform id>,
             hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>,
-            source.<internet-archive|vimm|planet-emu>, quiver_data_dir
+            source.<internet-archive|vimm|planet-emu|prowlarr>,
+            prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders,
+            torrent.action (builtin|open|prowlarr), torrent.bind_interface
   romfetcher-cli index [--refresh]
 
-  romfetcher-cli quiver status [--json]      what Quiver Launcher ports need
-  romfetcher-cli quiver sync [--all] [--json] [--no-notify]
-      get each missing game file, check it against Quiver's checksums and save it
-      in Quiver's copy folder; --all includes optional files
-  romfetcher-cli quiver watch [--all] [--interval SECONDS] [--no-notify]
-      run sync each time the Quiver library changes (keep it running)
+  romfetcher-cli prowlarr setup [--no-flaresolverr]
+      install and start a Prowlarr (with FlareSolverr) on this computer, with
+      public torrent indexers
+  romfetcher-cli prowlarr connect <url> --key KEY    use your own Prowlarr
+  romfetcher-cli prowlarr [status|start|stop]
 
   romfetcher-cli mcp                 run the MCP server on stdin and stdout
   romfetcher-cli mcp-config          print an MCP client configuration
-
-With no command, romfetcher-cli runs `quiver watch`.
 
 Set ROMFETCHER_HOME to keep settings and cache in another folder.";
 
@@ -52,9 +56,11 @@ struct Args {
     dir: Option<PathBuf>,
     json: bool,
     refresh: bool,
-    all: bool,
-    notify: bool,
-    interval: u64,
+    file: Option<String>,
+    key: Option<String>,
+    action: Option<romfetcher_core::settings::TorrentAction>,
+    flaresolverr: bool,
+    list: bool,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -66,9 +72,11 @@ fn parse_args() -> anyhow::Result<Args> {
         dir: None,
         json: false,
         refresh: false,
-        all: false,
-        notify: true,
-        interval: 5,
+        file: None,
+        key: None,
+        action: None,
+        flaresolverr: true,
+        list: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -80,13 +88,13 @@ fn parse_args() -> anyhow::Result<Args> {
             "--dir" => args.dir = Some(PathBuf::from(value()?)),
             "--json" => args.json = true,
             "--refresh" => args.refresh = true,
-            "--all" => args.all = true,
-            "--no-notify" => args.notify = false,
-            "--interval" => {
-                args.interval = value()?
-                    .parse()
-                    .context("--interval needs a number of seconds")?
-            }
+            "--file" => args.file = Some(value()?),
+            "--key" => args.key = Some(value()?),
+            "--open" => args.action = Some(romfetcher_core::settings::TorrentAction::Open),
+            "--send" => args.action = Some(romfetcher_core::settings::TorrentAction::Prowlarr),
+            "--builtin" => args.action = Some(romfetcher_core::settings::TorrentAction::Builtin),
+            "--no-flaresolverr" => args.flaresolverr = false,
+            "--list" => args.list = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -111,28 +119,49 @@ fn run() -> anyhow::Result<()> {
     let command = args.positional.first().map(String::as_str).unwrap_or("");
     let rest = args.positional.get(1..).unwrap_or_default().join(" ");
 
-    // With no command (for example when Quiver Launcher starts it), watch
-    // Quiver's library and get the files its ports need.
-    let (command, quiver_sub) = match command {
-        "" => {
-            eprintln!("ROMFetcher: run `romfetcher-cli --help` for all commands.");
-            ("quiver", "watch")
-        }
-        c => (c, args.positional.get(1).map(String::as_str).unwrap_or("")),
-    };
     match command {
-        "quiver" => quiver_cmd::run(
-            quiver_sub,
-            &paths,
-            &settings,
-            &quiver_cmd::Options {
-                json: args.json,
-                include_optional: args.all,
-                notify: args.notify && !args.json,
-                interval: std::time::Duration::from_secs(args.interval.max(1)),
-            },
-        ),
         "mcp" => mcp::serve(paths),
+        "prowlarr" => torrent_cmd::prowlarr(
+            args.positional.get(1).map(String::as_str).unwrap_or(""),
+            args.positional.get(2..).unwrap_or_default(),
+            args.key.as_deref(),
+            args.flaresolverr,
+            &paths,
+            &mut settings,
+            args.json,
+        ),
+        "torrent" => {
+            let target = args
+                .positional
+                .get(1)
+                .context("torrent needs a magnet link or URL")?;
+            let engine = Engine::new(&paths, &settings);
+            let hit = torrent_cmd::user_hit(target);
+            if args.list {
+                return torrent_cmd::files(&engine, &paths, &settings, &hit, args.json);
+            }
+            torrent_cmd::get(
+                &engine,
+                &paths,
+                &settings,
+                &hit,
+                &torrent_cmd::TorrentArgs {
+                    file: args.file.as_deref(),
+                    action: args.action,
+                    dir: args.dir.as_deref(),
+                    json: args.json,
+                },
+            )
+        }
+        "files" => {
+            let engine = Engine::new(&paths, &settings);
+            let pick = args.pick.as_deref().unwrap_or("t1");
+            let outcome = engine.search(&rest, &settings);
+            let torrents = api::filter_torrents(outcome.torrents, args.platform.as_deref());
+            let hit = api::find_torrent(&torrents, pick)
+                .with_context(|| format!("no torrent {pick} for {rest:?}"))?;
+            torrent_cmd::files(&engine, &paths, &settings, hit, args.json)
+        }
         "mcp-config" => {
             let exe = std::env::current_exe()?;
             let config = serde_json::json!({
@@ -162,7 +191,7 @@ fn run() -> anyhow::Result<()> {
                 settings.save(&paths.settings_file)?;
             }
             if args.json || args.positional.len() == 1 {
-                println!("{}", serde_json::to_string_pretty(&settings)?);
+                println!("{}", serde_json::to_string_pretty(&settings.redacted())?);
             }
             if !args.json {
                 eprintln!("settings file: {}", paths.settings_file.display());
@@ -188,7 +217,14 @@ fn run() -> anyhow::Result<()> {
             let engine = Engine::new(&paths, &settings);
             let outcome = engine.search(&rest, &settings);
             let groups = api::filter_platform(outcome.groups, args.platform.as_deref());
+            let torrents = api::filter_torrents(outcome.torrents, args.platform.as_deref());
             if args.json {
+                let torrent_views: Vec<_> = torrents
+                    .iter()
+                    .take(args.limit)
+                    .enumerate()
+                    .map(|(i, t)| api::torrent_view(i, t))
+                    .collect();
                 let views: Vec<_> = groups
                     .iter()
                     .take(args.limit)
@@ -207,7 +243,7 @@ fn run() -> anyhow::Result<()> {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(
-                        &serde_json::json!({ "results": views, "source_errors": errors })
+                        &serde_json::json!({ "results": views, "torrents": torrent_views, "source_errors": errors })
                     )?
                 );
                 return Ok(());
@@ -244,6 +280,7 @@ fn run() -> anyhow::Result<()> {
                     }
                 );
             }
+            torrent_cmd::print_torrents(&torrents, args.limit.min(15));
             Ok(())
         }
         "download" => {
@@ -252,8 +289,25 @@ fn run() -> anyhow::Result<()> {
             }
             let engine = Engine::new(&paths, &settings);
             let outcome = engine.search(&rest, &settings);
-            let groups = api::filter_platform(outcome.groups, args.platform.as_deref());
             let pick = args.pick.as_deref().unwrap_or("1");
+            if pick.starts_with('t') {
+                let torrents = api::filter_torrents(outcome.torrents, args.platform.as_deref());
+                let hit = api::find_torrent(&torrents, pick)
+                    .with_context(|| format!("no torrent {pick} for {rest:?}"))?;
+                return torrent_cmd::get(
+                    &engine,
+                    &paths,
+                    &settings,
+                    hit,
+                    &torrent_cmd::TorrentArgs {
+                        file: args.file.as_deref(),
+                        action: args.action,
+                        dir: args.dir.as_deref(),
+                        json: args.json,
+                    },
+                );
+            }
+            let groups = api::filter_platform(outcome.groups, args.platform.as_deref());
             let version = find_version(&groups, pick)
                 .with_context(|| format!("no result {pick} for {rest:?}"))?;
             if !args.json {

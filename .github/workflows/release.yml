@@ -1,6 +1,5 @@
-# Build romfetcher-cli for each system and publish a GitHub release when a
-# tag such as v0.1.0 is pushed. The file names tell Quiver Launcher the
-# system and processor (packages/api/src/platform.ts in Quiver).
+# Build the ROMFetcher window and romfetcher-cli for each system, and publish
+# a GitHub release when a tag such as v0.1.0 is pushed.
 name: Release
 
 on:
@@ -34,15 +33,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Rust
         run: rustup target add ${{ matrix.target }}
+      - name: Install GPUI build packages (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends             build-essential clang libdbus-1-dev libfontconfig-dev libvulkan-dev             libx11-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev             libxkbcommon-x11-dev pkg-config
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --locked -p romfetcher-core -p romfetcher-cli
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p romfetcher-cli
+        run: cargo build --release --locked --target ${{ matrix.target }} -p romfetcher -p romfetcher-cli
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/romfetcher.exe dist/
           Copy-Item target/${{ matrix.target }}/release/romfetcher-cli.exe dist/
           Copy-Item README.md dist/
           Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }}
@@ -50,7 +55,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/romfetcher-cli README.md dist/
+          cp target/${{ matrix.target }}/release/romfetcher target/${{ matrix.target }}/release/romfetcher-cli README.md dist/
           tar -czf ${{ matrix.asset }} -C dist .
       - uses: actions/upload-artifact@v4
         with:

@@ -8,14 +8,14 @@ pub mod download;
 pub mod engine;
 pub mod group;
 pub mod http;
+pub mod managed;
 pub mod model;
 pub mod naming;
 pub mod platform;
-pub mod quiver;
 pub mod search;
 pub mod settings;
 pub mod sources;
-pub mod unpack;
+pub mod torrent;
 
 pub use engine::{Engine, SearchOutcome};
 pub use group::{GameGroup, Version};

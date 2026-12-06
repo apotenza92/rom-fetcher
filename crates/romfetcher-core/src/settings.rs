@@ -31,9 +31,92 @@ pub struct Settings {
     /// Check CRC32 or SHA-1 after a download when the source gives one.
     pub verify_downloads: bool,
     pub max_parallel_downloads: usize,
-    /// Quiver Launcher's data folder, when it is not in the standard place
-    /// (for example a portable copy).
-    pub quiver_data_dir: Option<PathBuf>,
+    /// A Prowlarr server for torrent search. Off when the URL is empty.
+    pub prowlarr: ProwlarrSettings,
+    pub torrent: TorrentSettings,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProwlarrSettings {
+    /// The base URL, for example `http://127.0.0.1:9697` or
+    /// `https://search.example.com`.
+    pub url: String,
+    pub api_key: String,
+    /// ROMFetcher installed this Prowlarr and starts it when needed.
+    pub managed: bool,
+    /// Indexer ids to search. Empty means all enabled indexers.
+    pub indexers: Vec<u32>,
+    /// Hide torrents with fewer seeders than this.
+    pub min_seeders: u32,
+}
+
+impl Default for ProwlarrSettings {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            api_key: String::new(),
+            managed: false,
+            indexers: Vec::new(),
+            min_seeders: 1,
+        }
+    }
+}
+
+impl ProwlarrSettings {
+    pub fn configured(&self) -> bool {
+        !self.url.trim().is_empty() && !self.api_key.trim().is_empty()
+    }
+}
+
+// The API key is a secret: keep it out of logs and debug output.
+impl std::fmt::Debug for ProwlarrSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProwlarrSettings")
+            .field("url", &self.url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() { "" } else { "(set)" },
+            )
+            .field("managed", &self.managed)
+            .field("indexers", &self.indexers)
+            .field("min_seeders", &self.min_seeders)
+            .finish()
+    }
+}
+
+/// What ROMFetcher does with a torrent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TorrentAction {
+    /// Download with the built-in client. It can get single files from packs.
+    #[default]
+    Builtin,
+    /// Open the magnet link or .torrent file in the system's torrent app.
+    Open,
+    /// Send it to Prowlarr's download client (for example qBittorrent on a server).
+    Prowlarr,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TorrentSettings {
+    pub action: TorrentAction,
+    /// The network interface for the built-in client, for example a VPN
+    /// adapter. Works on Linux and macOS.
+    pub bind_interface: Option<String>,
+    /// The largest pack that ROMFetcher reads the file list of, in bytes.
+    pub max_pack_size: u64,
+}
+
+impl Default for TorrentSettings {
+    fn default() -> Self {
+        Self {
+            action: TorrentAction::Builtin,
+            bind_interface: None,
+            max_pack_size: 2_000_000_000_000,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +160,8 @@ impl Default for Settings {
             extra_archive_items: Vec::new(),
             verify_downloads: true,
             max_parallel_downloads: 2,
-            quiver_data_dir: None,
+            prowlarr: ProwlarrSettings::default(),
+            torrent: TorrentSettings::default(),
         }
     }
 }
@@ -125,6 +209,15 @@ impl Settings {
             .unwrap_or(self.region_priority.len() + 1)
     }
 
+    /// A copy without secrets, for display and for agents.
+    pub fn redacted(&self) -> Settings {
+        let mut s = self.clone();
+        if !s.prowlarr.api_key.is_empty() {
+            s.prowlarr.api_key = "(set)".into();
+        }
+        s
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Settings> {
         match std::fs::read_to_string(path) {
             Ok(text) => serde_json::from_str(&text)
@@ -151,6 +244,8 @@ impl Settings {
 pub struct AppPaths {
     pub settings_file: PathBuf,
     pub cache_dir: PathBuf,
+    /// Programs and data that ROMFetcher installs (a managed Prowlarr).
+    pub data_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -161,6 +256,7 @@ impl AppPaths {
             return AppPaths {
                 settings_file: home.join("settings.json"),
                 cache_dir: home.join("cache"),
+                data_dir: home.join("data"),
             };
         }
         let config = dirs::config_dir()
@@ -169,9 +265,13 @@ impl AppPaths {
         let cache = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("ROMFetcher");
+        let data = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("ROMFetcher");
         AppPaths {
             settings_file: config.join("settings.json"),
             cache_dir: cache,
+            data_dir: data,
         }
     }
 }

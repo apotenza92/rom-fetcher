@@ -7,7 +7,9 @@ use std::sync::atomic::AtomicBool;
 
 use romfetcher_core::api::{self, find_version, game_view};
 use romfetcher_core::download::{VersionOutcome, download_version};
-use romfetcher_core::quiver;
+use romfetcher_core::settings::TorrentAction;
+use romfetcher_core::sources::prowlarr::TorrentHit;
+use romfetcher_core::torrent;
 use romfetcher_core::{AppPaths, Engine, GameGroup, Settings};
 use serde_json::{Value, json};
 
@@ -19,7 +21,7 @@ struct Server {
     engine: Engine,
     /// Results of earlier searches by search number, so that `download_rom`
     /// can use an id such as `s2:3.1`.
-    searches: HashMap<u32, Vec<GameGroup>>,
+    searches: HashMap<u32, (Vec<GameGroup>, Vec<TorrentHit>)>,
     next_search: u32,
 }
 
@@ -64,7 +66,7 @@ fn tools() -> Value {
     json!([
         {
             "name": "search_roms",
-            "description": "Search ROM sites (archive.org No-Intro and Redump sets, Vimm's Lair, Planet Emulation) for a game. Results are deduplicated: one entry per game and platform, with the best version for the user's region first. Each result and version has an id for download_rom.",
+            "description": "Search ROM sites (archive.org No-Intro and Redump sets, Vimm's Lair, Planet Emulation) for a game. Results are deduplicated: one entry per game and platform, with the best version for the user's region first. Each result and version has an id for download_rom. When the user set up Prowlarr, 'torrents' lists torrent results too (ids such as 's1:t2'); 'pack' torrents are full sets, from which download_rom can get one file. Prefer 'results' over torrents.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -78,34 +80,31 @@ fn tools() -> Value {
         },
         {
             "name": "download_rom",
-            "description": "Download a version found by search_roms into the user's download folder (set in ROMFetcher settings). Give the id from search_roms, for example 's1:2' (best version of result 2) or 's1:2.3'. Multi-disc games download all discs. Some versions are browser-only (a human check or login); the reply then gives the page URL for the user.",
+            "description": "Download a version found by search_roms into the user's download folder (set in ROMFetcher settings). Give the id from search_roms, for example 's1:2' (best version of result 2) or 's1:2.3'. Multi-disc games download all discs. Some versions are browser-only (a human check or login); the reply then gives the page URL for the user. For a torrent id ('s1:t2'), the user's torrent action applies (built-in client, their torrent app, or Prowlarr's download client); for a pack, give 'file' (a file name from list_torrent_files).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string", "description": "A result or version id from search_roms." },
-                    "directory": { "type": "string", "description": "Optional folder that replaces the configured download folder." }
+                    "id": { "type": "string", "description": "A result, version or torrent id from search_roms." },
+                    "directory": { "type": "string", "description": "Optional folder that replaces the configured download folder." },
+                    "file": { "type": "string", "description": "Torrents only: the file name (or words in it) to get from the torrent." },
+                    "action": { "type": "string", "enum": ["builtin", "open", "prowlarr"], "description": "Torrents only: replace the user's torrent action. Use it only when the user asks." }
                 },
                 "required": ["id"]
             },
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
         },
         {
-            "name": "quiver_status",
-            "description": "List the apps in the user's Quiver Launcher library that need a game file (a ROM or disc image), and whether each one is given, ready, missing or wrong.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": { "readOnlyHint": true }
-        },
-        {
-            "name": "quiver_fetch",
-            "description": "Get the missing game files for Quiver Launcher ports: find each on archive.org, check it against the checksums Quiver accepts, and save it in Quiver's copy folder, where Quiver finds it at Play. Give 'app' to do one app only (name or id). Ask the user before fetching for apps they did not mention.",
+            "name": "list_torrent_files",
+            "description": "List the files in a torrent from search_roms (id such as 's1:t2'). Use it to find one game in a pack. Reading a magnet link's file list can take a minute.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "app": { "type": "string", "description": "Optional app name or id from quiver_status." },
-                    "include_optional": { "type": "boolean", "description": "Also get optional files." }
-                }
+                    "id": { "type": "string" },
+                    "filter": { "type": "string", "description": "Optional words that file names must contain." }
+                },
+                "required": ["id"]
             },
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true }
+            "annotations": { "readOnlyHint": true, "openWorldHint": true }
         },
         {
             "name": "list_platforms",
@@ -121,7 +120,7 @@ fn tools() -> Value {
         },
         {
             "name": "update_setting",
-            "description": "Change one ROMFetcher setting. Keys: download_dir, regions (comma list such as 'usa,europe,japan'), group_versions, sort_by_platform, verify_downloads, platform_dir.<platform id>, hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>, source.<internet-archive|vimm|planet-emu>. Change settings only when the user asks.",
+            "description": "Change one ROMFetcher setting. Keys: download_dir, regions (comma list such as 'usa,europe,japan'), group_versions, sort_by_platform, verify_downloads, platform_dir.<platform id>, hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>, source.<internet-archive|vimm|planet-emu|prowlarr>, prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders, torrent.action (builtin|open|prowlarr), torrent.bind_interface. Change settings only when the user asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -183,14 +182,13 @@ impl Server {
         let result = match name {
             "search_roms" => self.search(&args),
             "download_rom" => self.download(&args),
+            "list_torrent_files" => self.torrent_files(&args),
             "list_platforms" => Ok(serde_json::to_value(api::platforms()).unwrap()),
             "get_settings" => Ok(json!({
-                "settings": self.settings,
+                "settings": self.settings.redacted(),
                 "settings_file": self.paths.settings_file,
             })),
             "update_setting" => self.update_setting(&args),
-            "quiver_status" => self.quiver_status(),
-            "quiver_fetch" => self.quiver_fetch(&args),
             _ => Err(anyhow::anyhow!("unknown tool {name}")),
         };
         match result {
@@ -220,6 +218,7 @@ impl Server {
         let platform = args.get("platform").and_then(Value::as_str);
         let outcome = self.engine.search(query, &self.settings);
         let groups = api::filter_platform(outcome.groups, platform);
+        let torrents = api::filter_torrents(outcome.torrents, platform);
         let n = self.next_search;
         self.next_search += 1;
         let results: Vec<Value> = groups
@@ -232,8 +231,18 @@ impl Server {
                 v
             })
             .collect();
+        let torrent_views: Vec<Value> = torrents
+            .iter()
+            .take(limit)
+            .enumerate()
+            .map(|(i, t)| {
+                let mut v = serde_json::to_value(api::torrent_view(i, t)).unwrap();
+                prefix_ids(&mut v, n);
+                v
+            })
+            .collect();
         let total = groups.len();
-        self.searches.insert(n, groups);
+        self.searches.insert(n, (groups, torrents));
         // Keep the last 20 searches.
         self.searches.retain(|k, _| *k + 20 > n);
         let errors: Vec<String> = outcome
@@ -249,6 +258,7 @@ impl Server {
             "query": query,
             "total_games": total,
             "results": results,
+            "torrents": torrent_views,
             "source_errors": errors,
         }))
     }
@@ -267,9 +277,15 @@ impl Server {
             ),
             None => (self.next_search.saturating_sub(1), id),
         };
-        let groups = self.searches.get(&search).ok_or_else(|| {
+        let (groups, torrents) = self.searches.get(&search).ok_or_else(|| {
             anyhow::anyhow!("search {search} is not known; run search_roms again")
         })?;
+        if local.starts_with('t') {
+            let hit = api::find_torrent(torrents, local)
+                .ok_or_else(|| anyhow::anyhow!("no torrent {id}"))?
+                .clone();
+            return self.torrent_download(&hit, args);
+        }
         let version = find_version(groups, local)
             .ok_or_else(|| anyhow::anyhow!("no result {id}"))?
             .clone();
@@ -294,62 +310,109 @@ impl Server {
         }
     }
 
-    fn quiver_dir(&self) -> anyhow::Result<std::path::PathBuf> {
-        quiver::data_dir(&self.settings).ok_or_else(|| {
-            anyhow::anyhow!(
-                "Quiver Launcher's data folder was not found; set quiver_data_dir with update_setting"
-            )
-        })
+    fn find_torrent(&self, id: &str) -> anyhow::Result<TorrentHit> {
+        let (search, local) = match id.split_once(':') {
+            Some((s, rest)) => (
+                s.trim_start_matches('s')
+                    .parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("bad id {id:?}"))?,
+                rest,
+            ),
+            None => (self.next_search.saturating_sub(1), id),
+        };
+        let (_, torrents) = self.searches.get(&search).ok_or_else(|| {
+            anyhow::anyhow!("search {search} is not known; run search_roms again")
+        })?;
+        api::find_torrent(torrents, local)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no torrent {id}"))
     }
 
-    fn quiver_status(&self) -> anyhow::Result<Value> {
-        let dir = self.quiver_dir()?;
-        let needs = quiver::needs(&dir, &self.settings)?;
-        Ok(json!({ "quiver_data": dir, "needs": needs }))
-    }
-
-    fn quiver_fetch(&mut self, args: &Value) -> anyhow::Result<Value> {
-        let dir = self.quiver_dir()?;
-        let app = args
-            .get("app")
+    fn torrent_files(&mut self, args: &Value) -> anyhow::Result<Value> {
+        let id = args
+            .get("id")
             .and_then(Value::as_str)
-            .map(str::to_lowercase);
-        let optional = args
-            .get("include_optional")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let needs = quiver::needs(&dir, &self.settings)?;
-        let staging = self.paths.cache_dir.join("quiver-staging");
-        let cancel = AtomicBool::new(false);
-        let mut results = Vec::new();
-        for need in needs.iter().filter(|n| {
-            n.wants_download()
-                && (n.required || optional)
-                && app.as_deref().is_none_or(|a| {
-                    n.app_id.to_lowercase() == a || n.app_name.to_lowercase().contains(a)
-                })
-        }) {
-            let result = quiver::fetch(
-                need,
-                &self.engine,
-                &self.settings,
+            .ok_or_else(|| anyhow::anyhow!("id is required"))?;
+        let hit = self.find_torrent(id)?;
+        let prowlarr = self.engine.prowlarr(&self.settings);
+        let contents = torrent::list_files(
+            prowlarr.as_ref(),
+            &hit.link,
+            &self.settings.torrent,
+            &self.paths.cache_dir.join("torrent-staging"),
+        )?;
+        let filter = args.get("filter").and_then(Value::as_str).unwrap_or("");
+        let files: Vec<_> = if filter.trim().is_empty() {
+            contents.files.iter().collect()
+        } else {
+            torrent::find_files(&contents, filter)
+        };
+        let shown: Vec<_> = files.iter().take(200).collect();
+        Ok(json!({
+            "name": contents.name,
+            "total_files": contents.files.len(),
+            "total_size_bytes": contents.total_size,
+            "matching_files": files.len(),
+            "files": shown,
+        }))
+    }
+
+    fn torrent_download(&mut self, hit: &TorrentHit, args: &Value) -> anyhow::Result<Value> {
+        let prowlarr = self.engine.prowlarr(&self.settings);
+        let action = match args.get("action").and_then(Value::as_str) {
+            Some("builtin") => TorrentAction::Builtin,
+            Some("open") => TorrentAction::Open,
+            Some("prowlarr") => TorrentAction::Prowlarr,
+            Some(other) => anyhow::bail!("unknown action {other:?}"),
+            None => self.settings.torrent.action,
+        };
+        let staging = self.paths.cache_dir.join("torrent-staging");
+        let mut only = None;
+        if let Some(pattern) = args.get("file").and_then(Value::as_str) {
+            if action != TorrentAction::Builtin {
+                anyhow::bail!("'file' works only with the built-in client");
+            }
+            let contents = torrent::list_files(
+                prowlarr.as_ref(),
+                &hit.link,
+                &self.settings.torrent,
                 &staging,
-                &cancel,
-                &mut |_| {},
+            )?;
+            let found = torrent::find_files(&contents, pattern);
+            if found.is_empty() {
+                anyhow::bail!("no file in the torrent matches {pattern:?}; use list_torrent_files");
+            }
+            if found.len() > 20 {
+                anyhow::bail!(
+                    "{} files match {pattern:?}; give a more exact name",
+                    found.len()
+                );
+            }
+            only = Some(found.iter().map(|f| f.index).collect());
+        } else if hit.pack && action == TorrentAction::Builtin {
+            anyhow::bail!(
+                "this torrent is a pack; give 'file' (find names with list_torrent_files)"
             );
-            results.push(match result {
-                Ok(f) => json!({ "app": need.app_name, "file": need.setup.label, "ok": true, "path": f.path, "checksum": f.checksum }),
-                Err(e) => json!({ "app": need.app_name, "file": need.setup.label, "ok": false, "error": format!("{e:#}") }),
-            });
         }
-        if results.is_empty() {
-            return Ok(
-                json!({ "message": "Nothing to get: no matching app needs a missing file." }),
-            );
-        }
-        Ok(
-            json!({ "results": results, "note": "Quiver finds saved files when the user presses Play." }),
-        )
+        let dir = args
+            .get("directory")
+            .and_then(Value::as_str)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| self.settings.target_dir(hit.platform));
+        let cancel = AtomicBool::new(false);
+        let outcome = torrent::act(
+            action,
+            prowlarr.as_ref(),
+            &hit.link,
+            &hit.title,
+            only,
+            &dir,
+            &self.paths.cache_dir,
+            &self.settings.torrent,
+            &cancel,
+            &mut |_, _| {},
+        )?;
+        Ok(json!({ "torrent": hit.raw_title, "outcome": outcome }))
     }
 
     fn update_setting(&mut self, args: &Value) -> anyhow::Result<Value> {

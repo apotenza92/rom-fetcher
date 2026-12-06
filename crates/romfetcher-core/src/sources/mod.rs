@@ -2,6 +2,7 @@
 
 pub mod internet_archive;
 pub mod planetemu;
+pub mod prowlarr;
 pub mod vimm;
 
 use crate::model::{RomEntry, SourceId};

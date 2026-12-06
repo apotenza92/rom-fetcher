@@ -77,13 +77,16 @@ pub enum SourceId {
     InternetArchive,
     Vimm,
     PlanetEmu,
+    /// Torrent indexers through a Prowlarr server.
+    Prowlarr,
 }
 
 impl SourceId {
-    pub const ALL: [SourceId; 3] = [
+    pub const ALL: [SourceId; 4] = [
         SourceId::InternetArchive,
         SourceId::Vimm,
         SourceId::PlanetEmu,
+        SourceId::Prowlarr,
     ];
 
     pub fn name(self) -> &'static str {
@@ -91,6 +94,7 @@ impl SourceId {
             SourceId::InternetArchive => "Internet Archive",
             SourceId::Vimm => "Vimm's Lair",
             SourceId::PlanetEmu => "Planet Emulation",
+            SourceId::Prowlarr => "Prowlarr",
         }
     }
 
@@ -101,6 +105,7 @@ impl SourceId {
             SourceId::InternetArchive => None,
             SourceId::Vimm => Some(4),
             SourceId::PlanetEmu => Some(4),
+            SourceId::Prowlarr => None,
         }
     }
 
@@ -109,6 +114,7 @@ impl SourceId {
             SourceId::InternetArchive => "https://archive.org/",
             SourceId::Vimm => "https://vimm.net/vault/",
             SourceId::PlanetEmu => "https://www.planetemu.net/",
+            SourceId::Prowlarr => "https://prowlarr.com/",
         }
     }
 
@@ -118,6 +124,7 @@ impl SourceId {
             SourceId::InternetArchive => 0,
             SourceId::PlanetEmu => 1,
             SourceId::Vimm => 2,
+            SourceId::Prowlarr => 3,
         }
     }
 }

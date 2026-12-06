@@ -9,11 +9,13 @@ use crate::settings::{AppPaths, Settings};
 use crate::sources::Source;
 use crate::sources::internet_archive::{CatalogItem, InternetArchive};
 use crate::sources::planetemu::PlanetEmu;
+use crate::sources::prowlarr::{Prowlarr, TorrentHit};
 use crate::sources::vimm::Vimm;
 
 pub struct Engine {
     pub archive: Arc<InternetArchive>,
     sources: Vec<Arc<dyn Source>>,
+    paths: AppPaths,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,9 @@ pub struct SourceReport {
 pub struct SearchOutcome {
     pub query: String,
     pub groups: Vec<GameGroup>,
+    /// Torrents from Prowlarr, in their own list: their titles are not
+    /// clean set names, and many are packs.
+    pub torrents: Vec<TorrentHit>,
     pub reports: Vec<SourceReport>,
 }
 
@@ -48,7 +53,24 @@ impl Engine {
             Arc::new(Vimm::new()),
             Arc::new(PlanetEmu::new()),
         ];
-        Engine { archive, sources }
+        Engine {
+            archive,
+            sources,
+            paths: paths.clone(),
+        }
+    }
+
+    /// The Prowlarr client when Prowlarr is set up and on. A managed
+    /// Prowlarr is started first when it is not running.
+    pub fn prowlarr(&self, settings: &Settings) -> Option<Prowlarr> {
+        if !settings.source_enabled(SourceId::Prowlarr) {
+            return None;
+        }
+        let client = Prowlarr::new(&settings.prowlarr)?;
+        if settings.prowlarr.managed && client.status().is_err() {
+            let _ = crate::managed::ensure_running(&self.paths, settings);
+        }
+        Some(client)
     }
 
     /// Search every enabled source in parallel, then group and rank.
@@ -56,23 +78,55 @@ impl Engine {
         let query = query.trim().to_string();
         let mut reports = Vec::new();
         let mut entries: Vec<RomEntry> = Vec::new();
+        let mut torrents: Vec<TorrentHit> = Vec::new();
         if !query.is_empty() {
-            let results: Vec<(SourceId, anyhow::Result<Vec<RomEntry>>, Duration)> =
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = self
-                        .sources
-                        .iter()
-                        .filter(|s| settings.source_enabled(s.id()))
-                        .map(|s| {
-                            let q = query.as_str();
-                            scope.spawn(move || {
-                                let start = Instant::now();
-                                (s.id(), s.search(q), start.elapsed())
-                            })
-                        })
-                        .collect();
-                    handles.into_iter().map(|h| h.join().unwrap()).collect()
+            let (results, torrent_result) = std::thread::scope(|scope| {
+                let prowlarr = scope.spawn(|| {
+                    let start = Instant::now();
+                    self.prowlarr(settings).map(|p| {
+                        let r = p.search(
+                            &query,
+                            &settings.prowlarr.indexers,
+                            settings.prowlarr.min_seeders,
+                        );
+                        (r, start.elapsed())
+                    })
                 });
+                let handles: Vec<_> = self
+                    .sources
+                    .iter()
+                    .filter(|s| settings.source_enabled(s.id()) && s.id() != SourceId::Prowlarr)
+                    .map(|s| {
+                        let q = query.as_str();
+                        scope.spawn(move || {
+                            let start = Instant::now();
+                            (s.id(), s.search(q), start.elapsed())
+                        })
+                    })
+                    .collect();
+                let results: Vec<(SourceId, anyhow::Result<Vec<RomEntry>>, Duration)> =
+                    handles.into_iter().map(|h| h.join().unwrap()).collect();
+                (results, prowlarr.join().unwrap())
+            });
+            if let Some((result, elapsed)) = torrent_result {
+                match result {
+                    Ok(hits) => {
+                        reports.push(SourceReport {
+                            source: SourceId::Prowlarr,
+                            results: hits.len(),
+                            error: None,
+                            elapsed,
+                        });
+                        torrents = hits;
+                    }
+                    Err(e) => reports.push(SourceReport {
+                        source: SourceId::Prowlarr,
+                        results: 0,
+                        error: Some(format!("{e:#}")),
+                        elapsed,
+                    }),
+                }
+            }
             for (source, result, elapsed) in results {
                 match result {
                     Ok(rows) => {
@@ -95,6 +149,7 @@ impl Engine {
         }
         SearchOutcome {
             groups: group_results(&query, entries, settings),
+            torrents,
             query,
             reports,
         }
