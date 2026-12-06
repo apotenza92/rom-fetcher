@@ -1,0 +1,21 @@
+[package]
+name = "romfetcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[[bin]]
+name = "romfetcher"
+path = "src/main.rs"
+
+[dependencies]
+romfetcher-core = { path = "../romfetcher-core" }
+anyhow = "1"
+gpui = { git = "https://github.com/zed-industries/zed", rev = "8b1497dbd22fb06f5838a7c0b84a1e54fafa71bc", default-features = false, features = ["wayland", "x11", "windows-manifest"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "8b1497dbd22fb06f5838a7c0b84a1e54fafa71bc", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui-component = { git = "https://github.com/apotenza92/gpui-kit", rev = "728081fe40d406635ef11410baa2f682aa9cdbc2" }
+gpui-component-assets = { git = "https://github.com/apotenza92/gpui-kit", rev = "728081fe40d406635ef11410baa2f682aa9cdbc2" }
+
+[lints]
+workspace = true

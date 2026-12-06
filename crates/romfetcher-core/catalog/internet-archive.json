@@ -1,0 +1,425 @@
+{
+ "checked": "2026-12-06",
+ "items": [
+  {
+   "platform": "nes",
+   "item": "ef_nintendo_entertainment_-system_-no-intro_2024-04-23",
+   "label": "No-Intro NES (2024-04-23)"
+  },
+  {
+   "platform": "snes",
+   "item": "ef_nintendo_snes_no-intro_2024-04-20",
+   "label": "No-Intro SNES (2024-04-20)"
+  },
+  {
+   "platform": "n64",
+   "item": "ef_nintendo_64_no-intro_2024-02-10",
+   "label": "No-Intro N64 (2024-02-10)"
+  },
+  {
+   "platform": "gb",
+   "item": "No-Intro_GB",
+   "label": "No-Intro Game Boy"
+  },
+  {
+   "platform": "gbc",
+   "item": "No-Intro_GBC",
+   "label": "No-Intro Game Boy Color"
+  },
+  {
+   "platform": "gba",
+   "item": "ef_gba_no-intro_2024-02-21",
+   "label": "No-Intro GBA (2024-02-21)"
+  },
+  {
+   "platform": "nds",
+   "item": "ni-n-ds-dec_202401",
+   "label": "No-Intro Nintendo DS (Decrypted)"
+  },
+  {
+   "platform": "3ds",
+   "item": "3DS-Redump-2024-Individual-Games-Part1",
+   "label": "3DS 2024 (Part 1)"
+  },
+  {
+   "platform": "3ds",
+   "item": "3DS-Redump-2024-Individual-Games-Part2",
+   "label": "3DS 2024 (Part 2)"
+  },
+  {
+   "platform": "gc",
+   "item": "GameCube-Redump-2024-Individual-Games-Part1",
+   "label": "Redump GameCube 2024 (Part 1)"
+  },
+  {
+   "platform": "gc",
+   "item": "GameCube-Redump-2024-Individual-Games-Part2",
+   "label": "Redump GameCube 2024 (Part 2)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part1",
+   "label": "Redump Wii 2024 (Part 1)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part2",
+   "label": "Redump Wii 2024 (Part 2)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part3",
+   "label": "Redump Wii 2024 (Part 3)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part4",
+   "label": "Redump Wii 2024 (Part 4)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part5",
+   "label": "Redump Wii 2024 (Part 5)"
+  },
+  {
+   "platform": "wii",
+   "item": "Wii-Redump-2024-Individual-Games-Part6",
+   "label": "Redump Wii 2024 (Part 6)"
+  },
+  {
+   "platform": "md",
+   "item": "nointro.md",
+   "label": "No-Intro Mega Drive / Genesis"
+  },
+  {
+   "platform": "sms",
+   "item": "nointro.ms-mkiii",
+   "label": "No-Intro Master System"
+  },
+  {
+   "platform": "gg",
+   "item": "nointro.gg",
+   "label": "No-Intro Game Gear"
+  },
+  {
+   "platform": "32x",
+   "item": "nointro.32x",
+   "label": "No-Intro 32X"
+  },
+  {
+   "platform": "scd",
+   "item": "redump.sega_megacd-segacd",
+   "label": "Redump Sega CD"
+  },
+  {
+   "platform": "saturn",
+   "item": "redump.sega_saturn",
+   "label": "Redump Saturn"
+  },
+  {
+   "platform": "dc",
+   "item": "redump.sega_dreamcast",
+   "label": "Redump Dreamcast"
+  },
+  {
+   "platform": "a2600",
+   "item": "nointro.atari-2600",
+   "label": "No-Intro Atari 2600"
+  },
+  {
+   "platform": "a5200",
+   "item": "nointro.atari-5200",
+   "label": "No-Intro Atari 5200"
+  },
+  {
+   "platform": "a7800",
+   "item": "nointro.atari-7800",
+   "label": "No-Intro Atari 7800"
+  },
+  {
+   "platform": "pce",
+   "item": "nointro.tg-16",
+   "label": "No-Intro PC Engine / TurboGrafx-16"
+  },
+  {
+   "platform": "pcecd",
+   "item": "redump.nec_pcecd-tgcd",
+   "label": "Redump PC Engine CD"
+  },
+  {
+   "platform": "ps1",
+   "item": "2024-sony-playstation-usa-hearto-1g1r-collection",
+   "label": "Redump PlayStation USA 1G1R (2024)"
+  },
+  {
+   "platform": "ps1",
+   "item": "redump-sony-playstation-pal",
+   "label": "Redump PlayStation PAL"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part1",
+   "label": "Redump PS2 2024 (Part 1)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part2",
+   "label": "Redump PS2 2024 (Part 2)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part3",
+   "label": "Redump PS2 2024 (Part 3)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part4",
+   "label": "Redump PS2 2024 (Part 4)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part5",
+   "label": "Redump PS2 2024 (Part 5)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part6",
+   "label": "Redump PS2 2024 (Part 6)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part7",
+   "label": "Redump PS2 2024 (Part 7)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part8",
+   "label": "Redump PS2 2024 (Part 8)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part9",
+   "label": "Redump PS2 2024 (Part 9)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part10",
+   "label": "Redump PS2 2024 (Part 10)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part11",
+   "label": "Redump PS2 2024 (Part 11)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part12",
+   "label": "Redump PS2 2024 (Part 12)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part13",
+   "label": "Redump PS2 2024 (Part 13)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part14",
+   "label": "Redump PS2 2024 (Part 14)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part15",
+   "label": "Redump PS2 2024 (Part 15)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part16",
+   "label": "Redump PS2 2024 (Part 16)"
+  },
+  {
+   "platform": "ps2",
+   "item": "PS2-Redump-2024-Individual-Games-Part17",
+   "label": "Redump PS2 2024 (Part 17)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part1",
+   "label": "Redump PS3 2024 (Part 1)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part2",
+   "label": "Redump PS3 2024 (Part 2)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part3",
+   "label": "Redump PS3 2024 (Part 3)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part4",
+   "label": "Redump PS3 2024 (Part 4)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part5",
+   "label": "Redump PS3 2024 (Part 5)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part6",
+   "label": "Redump PS3 2024 (Part 6)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part7",
+   "label": "Redump PS3 2024 (Part 7)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part8",
+   "label": "Redump PS3 2024 (Part 8)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part9",
+   "label": "Redump PS3 2024 (Part 9)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part10",
+   "label": "Redump PS3 2024 (Part 10)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part11",
+   "label": "Redump PS3 2024 (Part 11)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part12",
+   "label": "Redump PS3 2024 (Part 12)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part13",
+   "label": "Redump PS3 2024 (Part 13)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part14",
+   "label": "Redump PS3 2024 (Part 14)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part15",
+   "label": "Redump PS3 2024 (Part 15)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part16",
+   "label": "Redump PS3 2024 (Part 16)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part17",
+   "label": "Redump PS3 2024 (Part 17)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part18",
+   "label": "Redump PS3 2024 (Part 18)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part19",
+   "label": "Redump PS3 2024 (Part 19)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part20",
+   "label": "Redump PS3 2024 (Part 20)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part21",
+   "label": "Redump PS3 2024 (Part 21)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part22",
+   "label": "Redump PS3 2024 (Part 22)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part23",
+   "label": "Redump PS3 2024 (Part 23)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part24",
+   "label": "Redump PS3 2024 (Part 24)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part25",
+   "label": "Redump PS3 2024 (Part 25)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part26",
+   "label": "Redump PS3 2024 (Part 26)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part27",
+   "label": "Redump PS3 2024 (Part 27)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part28",
+   "label": "Redump PS3 2024 (Part 28)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part29",
+   "label": "Redump PS3 2024 (Part 29)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part30",
+   "label": "Redump PS3 2024 (Part 30)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part31",
+   "label": "Redump PS3 2024 (Part 31)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part32",
+   "label": "Redump PS3 2024 (Part 32)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part33",
+   "label": "Redump PS3 2024 (Part 33)"
+  },
+  {
+   "platform": "ps3",
+   "item": "PS3-Redump-2024-Individual-Games-Part34",
+   "label": "Redump PS3 2024 (Part 34)"
+  },
+  {
+   "platform": "psp",
+   "item": "psp-chd-zstd-redump-part1",
+   "label": "Redump PSP CHD (Part 1)"
+  },
+  {
+   "platform": "psp",
+   "item": "psp-chd-zstd-redump-part2",
+   "label": "Redump PSP CHD (Part 2)"
+  }
+ ]
+}
