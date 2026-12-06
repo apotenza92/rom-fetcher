@@ -9,9 +9,11 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod setup;
+
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -26,6 +28,10 @@ use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::torrent::{self, TorrentOutcome};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Region, Settings, SourceId};
+use setup::{SetupState, SetupView, SharedSetup};
+
+/// The main window. When it closes, the app stops.
+static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
 
 const MAX_GAMES: usize = 40;
 const MAX_TORRENTS: usize = 25;
@@ -34,6 +40,8 @@ const REGIONS: [Region; 4] = [Region::Usa, Region::Europe, Region::Japan, Region
 
 #[derive(Clone)]
 enum JobState {
+    /// A step with no byte count, for example a .torrent file from peers.
+    Working(String),
     Running {
         done: u64,
         total: Option<u64>,
@@ -48,6 +56,7 @@ enum JobState {
 struct Job {
     title: String,
     state: JobState,
+    cancel: Arc<AtomicBool>,
 }
 
 type Jobs = Arc<Mutex<Vec<Job>>>;
@@ -66,8 +75,9 @@ struct MainView {
     games: Vec<GameGroup>,
     torrents: Vec<TorrentHit>,
     jobs: Jobs,
-    /// Messages from the torrent search setup while it runs.
-    setup: Arc<Mutex<Option<String>>>,
+    /// The torrent search setup, from when it starts.
+    setup: Option<SharedSetup>,
+    setup_window: Option<WindowHandle<Root>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,7 +123,8 @@ impl MainView {
             games: Vec::new(),
             torrents: Vec::new(),
             jobs: Arc::new(Mutex::new(Vec::new())),
-            setup: Arc::new(Mutex::new(None)),
+            setup: None,
+            setup_window: None,
             ticking: false,
             _subscriptions: vec![subscription],
         }
@@ -230,16 +241,21 @@ impl MainView {
         self.status = parts.join(" \u{b7} ").into();
     }
 
-    fn add_job(&self, title: String) -> usize {
+    fn add_job(&self, title: String, state: JobState) -> (usize, Arc<AtomicBool>) {
+        let cancel = Arc::new(AtomicBool::new(false));
         let mut jobs = self.jobs.lock().unwrap();
         jobs.push(Job {
             title,
-            state: JobState::Running {
-                done: 0,
-                total: None,
-            },
+            state,
+            cancel: cancel.clone(),
         });
-        jobs.len() - 1
+        (jobs.len() - 1, cancel)
+    }
+
+    fn setup_running(&self) -> bool {
+        self.setup
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap().running())
     }
 
     fn download_game(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -253,11 +269,16 @@ impl MainView {
             return;
         }
         let title = format!("{} ({})", group.title, version.label());
-        let id = self.add_job(title);
+        let (id, cancel) = self.add_job(
+            title,
+            JobState::Running {
+                done: 0,
+                total: None,
+            },
+        );
         let jobs = self.jobs.clone();
         let settings = self.settings.clone();
         cx.background_spawn(async move {
-            let cancel = AtomicBool::new(false);
             let result =
                 download_version(&version, &settings, None, &cancel, &mut |_, done, total| {
                     jobs.lock().unwrap()[id].state = JobState::Running { done, total };
@@ -284,20 +305,28 @@ impl MainView {
         let Some(hit) = self.torrents.get(index).cloned() else {
             return;
         };
-        // A pack holds a whole set; the torrent app lets the user choose files.
-        let action = if hit.pack {
-            TorrentAction::Open
-        } else {
-            self.settings.torrent.action
+        // A pack holds a whole set: save its .torrent file, and the user
+        // chooses the files in a torrent app.
+        let action = match self.settings.torrent.action {
+            TorrentAction::Builtin if hit.pack => TorrentAction::File,
+            a => a,
         };
-        let id = self.add_job(hit.raw_title.clone());
+        let first = match action {
+            TorrentAction::Builtin => JobState::Running {
+                done: 0,
+                total: None,
+            },
+            TorrentAction::File => JobState::Working("Getting the .torrent file\u{2026}".into()),
+            TorrentAction::Open => JobState::Working("Opening\u{2026}".into()),
+            TorrentAction::Prowlarr => JobState::Working("Sending\u{2026}".into()),
+        };
+        let (id, cancel) = self.add_job(hit.raw_title.clone(), first);
         let jobs = self.jobs.clone();
         let settings = self.settings.clone();
         let engine = self.engine.clone();
         let cache = self.paths.cache_dir.clone();
         cx.background_spawn(async move {
             let prowlarr = engine.prowlarr(&settings);
-            let cancel = AtomicBool::new(false);
             let dir = settings.target_dir(hit.platform);
             let result = torrent::act(
                 action,
@@ -317,6 +346,10 @@ impl MainView {
                 },
             );
             let state = match result {
+                Ok(TorrentOutcome::Saved { path, .. }) => JobState::Done {
+                    message: "Saved the .torrent file".into(),
+                    path: Some(path),
+                },
                 Ok(TorrentOutcome::Downloaded { files }) => JobState::Done {
                     message: "Saved".into(),
                     path: files.first().cloned(),
@@ -352,13 +385,10 @@ impl MainView {
                 let busy = this
                     .update(cx, |this, cx| {
                         cx.notify();
-                        let running = this
-                            .jobs
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .any(|j| matches!(j.state, JobState::Running { .. }));
-                        let busy = running || this.setup.lock().unwrap().is_some();
+                        let running = this.jobs.lock().unwrap().iter().any(|j| {
+                            matches!(j.state, JobState::Running { .. } | JobState::Working(_))
+                        });
+                        let busy = running || this.setup_running();
                         if !busy {
                             this.ticking = false;
                         }
@@ -413,41 +443,80 @@ impl MainView {
         cx.notify();
     }
 
-    fn set_up_torrents(&mut self, cx: &mut Context<Self>) {
-        if self.setup.lock().unwrap().is_some() {
+    fn show_setup_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.setup_window
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
             return;
         }
-        *self.setup.lock().unwrap() = Some("Starting\u{2026}".into());
-        let setup = self.setup.clone();
+        let Some(state) = self.setup.clone() else {
+            return;
+        };
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(size(px(560.), px(600.)), cx)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Turn on torrent search".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        self.setup_window = cx
+            .open_window(options, |window, cx| {
+                let view = cx.new(|cx| SetupView::new(state, cx));
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .ok();
+    }
+
+    fn set_up_torrents(&mut self, cx: &mut Context<Self>) {
+        if self.setup_running() {
+            self.show_setup_window(cx);
+            return;
+        }
+        let state: SharedSetup = Arc::new(Mutex::new(SetupState::new()));
+        self.setup = Some(state.clone());
+        self.setup_window = None;
+        self.show_setup_window(cx);
         let paths = self.paths.clone();
         let mut settings = self.settings.clone();
         self.tick(cx);
         cx.spawn(async move |this, cx| {
+            let events = state.clone();
             let result = cx
                 .background_spawn(async move {
-                    let say_to = setup.clone();
-                    let report = managed::install(&paths, &mut settings, true, &mut |m| {
-                        *say_to.lock().unwrap() = Some(m.trim().to_string());
+                    let report = managed::install(&paths, &mut settings, true, &|event| {
+                        events.lock().unwrap().apply(event)
                     });
-                    *setup.lock().unwrap() = None;
                     report.map(|r| (r, settings))
                 })
                 .await;
             this.update(cx, |this, cx| {
-                match result {
+                let outcome = match result {
                     Ok((report, settings)) => {
                         this.settings.prowlarr = settings.prowlarr;
                         this.save_settings();
-                        this.status = format!(
-                            "Torrent search is on: {} indexers.",
-                            report.indexers_added.len()
-                        )
-                        .into();
+                        let text = match report.indexers_added.len() + report.indexers_failed.len()
+                        {
+                            0 => "Torrent search is on.".to_string(),
+                            _ if report.indexers_failed.is_empty() => {
+                                "Torrent search is on. All sites are added.".to_string()
+                            }
+                            _ => format!(
+                                "Torrent search is on. {} sites are not added.",
+                                report.indexers_failed.len()
+                            ),
+                        };
+                        this.status = text.clone().into();
+                        Ok(text)
                     }
                     Err(e) => {
                         this.status = format!("Torrent search setup failed: {e:#}").into();
+                        Err(format!("{e:#}"))
                     }
-                }
+                };
+                state.lock().unwrap().finish(outcome);
                 cx.notify();
             })
             .ok();
@@ -508,10 +577,11 @@ impl MainView {
             t.seeders.map(|s| s.to_string()).unwrap_or("?".into()),
             t.indexers.join(", ")
         );
-        let label = if t.pack || self.settings.torrent.action == TorrentAction::Open {
-            "Open in torrent app"
-        } else {
-            "Download"
+        let label = match self.settings.torrent.action {
+            TorrentAction::Builtin if !t.pack => "Download",
+            TorrentAction::Builtin | TorrentAction::File => "Get .torrent",
+            TorrentAction::Open => "Open in torrent app",
+            TorrentAction::Prowlarr => "Send to Prowlarr",
         };
         // The full torrent name: it shows the dump format and the region.
         row(
@@ -540,7 +610,14 @@ impl MainView {
             .border_t_1()
             .border_color(theme.border);
         for (i, job) in jobs.iter().enumerate().rev().take(4) {
+            let cancelling = job.cancel.load(Ordering::Relaxed);
             let (text, color) = match &job.state {
+                _ if cancelling
+                    && matches!(job.state, JobState::Running { .. } | JobState::Working(_)) =>
+                {
+                    ("Cancelling\u{2026}".to_string(), theme.muted_foreground)
+                }
+                JobState::Working(t) => (t.clone(), theme.muted_foreground),
                 JobState::Running { done, total } => (
                     match total {
                         Some(t) if *t > 0 => format!(
@@ -560,6 +637,9 @@ impl MainView {
                 JobState::Done { path: Some(p), .. } => Some(p.clone()),
                 _ => None,
             };
+            let cancel = matches!(job.state, JobState::Running { .. } | JobState::Working(_))
+                .then(|| job.cancel.clone())
+                .filter(|_| !cancelling);
             list = list.child(
                 h_flex()
                     .gap_3()
@@ -572,6 +652,15 @@ impl MainView {
                             .max_w(px(380.))
                             .child(text),
                     )
+                    .when_some(cancel, |el, cancel| {
+                        el.child(
+                            Button::new(("cancel", i))
+                                .label("Cancel")
+                                .xsmall()
+                                .ghost()
+                                .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
+                        )
+                    })
                     .when_some(path, |el, path| {
                         el.child(
                             Button::new(("show", i))
@@ -652,7 +741,7 @@ impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let mut list = v_flex().flex_none();
-        if self.games.is_empty() && self.torrents.is_empty() {
+        if self.games.is_empty() && self.torrents.is_empty() && self.search_id > 0 {
             list = list.child(div().p_8().text_color(theme.muted_foreground).child(
                 if self.searching || self.torrents_pending {
                     "Searching\u{2026}"
@@ -694,26 +783,26 @@ impl Render for MainView {
             .first()
             .map(|r| r.label())
             .unwrap_or("Any");
-        let setup_message = self.setup.lock().unwrap().clone();
-        let torrent_control = match (&setup_message, self.settings.prowlarr.configured()) {
-            (Some(m), _) => div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .truncate()
-                .max_w(px(320.))
-                .child(format!("Torrents: {m}"))
-                .into_any_element(),
-            (None, true) => div()
+        let torrent_control = if self.setup_running() {
+            Button::new("torrents")
+                .label("Torrents: setting up\u{2026}")
+                .small()
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.show_setup_window(cx)))
+                .into_any_element()
+        } else if self.settings.prowlarr.configured() {
+            div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child("Torrents: on")
-                .into_any_element(),
-            (None, false) => Button::new("torrents")
+                .into_any_element()
+        } else {
+            Button::new("torrents")
                 .label("Turn on torrent search")
                 .small()
                 .outline()
                 .on_click(cx.listener(|this, _, _, cx| this.set_up_torrents(cx)))
-                .into_any_element(),
+                .into_any_element()
         };
 
         v_flex()
@@ -793,8 +882,8 @@ fn main() {
         gpui_component::init(cx);
         Theme::sync_system_appearance(None, cx);
         // Stop ROMFetcher's own Prowlarr and FlareSolverr with the window.
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        cx.on_window_closed(|cx, id| {
+            if MAIN_WINDOW.get() == Some(&id) || cx.windows().is_empty() {
                 managed::stop(&AppPaths::standard());
                 cx.quit();
             }
@@ -809,13 +898,15 @@ fn main() {
             ..Default::default()
         };
         cx.spawn(async move |cx| {
-            cx.open_window(options, |window, cx| {
-                let view = cx.new(|cx| MainView::new(window, cx));
-                let focus = view.read(cx).input.focus_handle(cx);
-                window.focus(&focus, cx);
-                cx.new(|cx| Root::new(view, window, cx))
-            })
-            .expect("could not open the window");
+            let handle = cx
+                .open_window(options, |window, cx| {
+                    let view = cx.new(|cx| MainView::new(window, cx));
+                    let focus = view.read(cx).input.focus_handle(cx);
+                    window.focus(&focus, cx);
+                    cx.new(|cx| Root::new(view, window, cx))
+                })
+                .expect("could not open the window");
+            let _ = MAIN_WINDOW.set(handle.window_id());
         })
         .detach();
     });

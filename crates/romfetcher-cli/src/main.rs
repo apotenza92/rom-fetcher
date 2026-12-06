@@ -21,10 +21,12 @@ USAGE:
   romfetcher-cli search <query> [--platform ID] [--limit N] [--json]
   romfetcher-cli download <query> [--platform ID] [--pick ID] [--dir PATH] [--json]
       --pick 3 downloads the best version of result 3; --pick 3.2 its second version.
-      --pick t2 gets torrent 2: add --file NAME to get one file from a pack,
-      --open to open it in your torrent app, --send to send it to Prowlarr's client.
+      --pick t2 saves the .torrent file of torrent 2 (no game data downloads).
+      --builtin downloads it with the built-in client, --file NAME gets one file
+      from a pack with it, --open opens it in your torrent app, --send sends it
+      to Prowlarr's client.
   romfetcher-cli files <query> --pick t2 [--json]   list the files in a torrent
-  romfetcher-cli torrent <magnet or .torrent URL> [--file NAME] [--list] [--open] [--dir PATH]
+  romfetcher-cli torrent <magnet or .torrent URL> [--file NAME] [--list] [--builtin|--open] [--dir PATH]
       get any torrent with the same actions
   romfetcher-cli platforms [--json]
   romfetcher-cli settings [--json]
@@ -34,7 +36,7 @@ USAGE:
             hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>,
             source.<internet-archive|vimm|planet-emu|prowlarr>,
             prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders,
-            torrent.action (builtin|open|prowlarr), torrent.bind_interface
+            torrent.action (file|builtin|open|prowlarr), torrent.bind_interface
   romfetcher-cli index [--refresh]
 
   romfetcher-cli prowlarr setup [--no-flaresolverr]
@@ -93,6 +95,7 @@ fn parse_args() -> anyhow::Result<Args> {
             "--open" => args.action = Some(romfetcher_core::settings::TorrentAction::Open),
             "--send" => args.action = Some(romfetcher_core::settings::TorrentAction::Prowlarr),
             "--builtin" => args.action = Some(romfetcher_core::settings::TorrentAction::Builtin),
+            "--save" => args.action = Some(romfetcher_core::settings::TorrentAction::File),
             "--no-flaresolverr" => args.flaresolverr = false,
             "--list" => args.list = true,
             "-h" | "--help" => {

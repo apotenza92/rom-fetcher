@@ -89,8 +89,10 @@ impl std::fmt::Debug for ProwlarrSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TorrentAction {
-    /// Download with the built-in client. It can get single files from packs.
+    /// Save the .torrent file only. No game data downloads.
     #[default]
+    File,
+    /// Download with the built-in client. It can get single files from packs.
     Builtin,
     /// Open the magnet link or .torrent file in the system's torrent app.
     Open,
@@ -112,7 +114,7 @@ pub struct TorrentSettings {
 impl Default for TorrentSettings {
     fn default() -> Self {
         Self {
-            action: TorrentAction::Builtin,
+            action: TorrentAction::default(),
             bind_interface: None,
             max_pack_size: 2_000_000_000_000,
         }
@@ -316,6 +318,14 @@ mod tests {
         s.region_priority = vec![Region::Europe, Region::Usa];
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), s);
+    }
+
+    #[test]
+    fn torrents_save_the_file_by_default() {
+        // No game data downloads unless the user asks for it.
+        assert_eq!(Settings::default().torrent.action, TorrentAction::File);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.torrent.action, TorrentAction::File);
     }
 
     #[test]

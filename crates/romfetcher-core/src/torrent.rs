@@ -1,6 +1,6 @@
-//! Torrents found through Prowlarr: list their files, download them with the
-//! built-in client, open them in the system's torrent app, or send them to
-//! Prowlarr's download client.
+//! Torrents found through Prowlarr: save their .torrent file, list their
+//! files, download them with the built-in client, open them in the system's
+//! torrent app, or send them to Prowlarr's download client.
 //!
 //! The built-in client (librqbit) can download one file from a pack, so
 //! ROMFetcher can get a single game from a full No-Intro set.
@@ -49,8 +49,18 @@ impl TorrentContents {
 #[derive(Debug, Serialize)]
 #[serde(tag = "result", rename_all = "kebab-case")]
 pub enum TorrentOutcome {
-    Downloaded { files: Vec<PathBuf> },
-    Opened { app: Option<String> },
+    /// The .torrent file is saved. `from_peers` is true when the site gave
+    /// only a magnet link and peers sent the metadata.
+    Saved {
+        path: PathBuf,
+        from_peers: bool,
+    },
+    Downloaded {
+        files: Vec<PathBuf>,
+    },
+    Opened {
+        app: Option<String>,
+    },
     SentToProwlarr,
     Cancelled,
 }
@@ -94,24 +104,8 @@ pub fn list_files(
     scratch: &Path,
 ) -> anyhow::Result<TorrentContents> {
     let resolved = resolve(link, prowlarr)?;
-    std::fs::create_dir_all(scratch)?;
-    let rt = runtime()?;
-    rt.block_on(async {
-        let session = session(scratch, settings).await?;
-        let add = session.add_torrent(
-            add_spec(&resolved),
-            Some(AddTorrentOptions {
-                list_only: true,
-                ..Default::default()
-            }),
-        );
-        let response = tokio::time::timeout(METADATA_TIMEOUT, add)
-            .await
-            .context("no peer sent the torrent's file list in time")??;
-        session.stop().await;
-        let AddTorrentResponse::ListOnly(list) = response else {
-            anyhow::bail!("the torrent client did not return a file list");
-        };
+    let list = metadata(&resolved, settings, scratch)?;
+    {
         let mut files = Vec::new();
         let mut total = 0;
         for (index, f) in list.info.iter_file_details().enumerate() {
@@ -135,7 +129,61 @@ pub fn list_files(
             total_size: total,
             files,
         })
+    }
+}
+
+/// Get a torrent's metadata (its file list), but none of its content. For a
+/// magnet link this asks peers, which can take a minute.
+fn metadata(
+    resolved: &Resolved,
+    settings: &TorrentSettings,
+    scratch: &Path,
+) -> anyhow::Result<librqbit::ListOnlyResponse> {
+    std::fs::create_dir_all(scratch)?;
+    let rt = runtime()?;
+    rt.block_on(async {
+        let session = session(scratch, settings).await?;
+        let add = session.add_torrent(
+            add_spec(resolved),
+            Some(AddTorrentOptions {
+                list_only: true,
+                ..Default::default()
+            }),
+        );
+        let response = tokio::time::timeout(METADATA_TIMEOUT, add).await;
+        session.stop().await;
+        match response.context("no peer sent the torrent's file list in time")?? {
+            AddTorrentResponse::ListOnly(list) => Ok(list),
+            _ => anyhow::bail!("the torrent client did not return a file list"),
+        }
     })
+}
+
+/// Save the torrent's .torrent file in `dir`. No game data downloads. When
+/// the site gives only a magnet link, peers send the metadata, and
+/// ROMFetcher writes the .torrent file from it.
+pub fn save_file(
+    prowlarr: Option<&Prowlarr>,
+    link: &TorrentLink,
+    name: &str,
+    dir: &Path,
+    settings: &TorrentSettings,
+    scratch: &Path,
+) -> anyhow::Result<TorrentOutcome> {
+    let resolved = resolve(link, prowlarr)?;
+    let (bytes, from_peers) = match &resolved {
+        Resolved::File(bytes) => (bytes.clone(), false),
+        Resolved::Magnet(_) => (
+            metadata(&resolved, settings, scratch)?
+                .torrent_bytes
+                .to_vec(),
+            true,
+        ),
+    };
+    std::fs::create_dir_all(dir)?;
+    let path = free_path(&dir.join(format!("{}.torrent", sanitize_file_name(name))));
+    std::fs::write(&path, &bytes).with_context(|| format!("could not save {}", path.display()))?;
+    Ok(TorrentOutcome::Saved { path, from_peers })
 }
 
 /// Download a torrent with the built-in client.
@@ -368,7 +416,7 @@ pub fn open_in_app(
     let ok = status.map(|s| s.success()).unwrap_or(false);
     if !ok || (cfg!(any(windows, target_os = "linux")) && app.is_none()) {
         anyhow::bail!(
-            "no torrent app is set up for magnet links. Install one (for example qBittorrent), or set torrent.action to builtin"
+            "no torrent app is set up for magnet links. Install one (for example qBittorrent), or set torrent.action to file"
         );
     }
     Ok(TorrentOutcome::Opened { app })
@@ -388,6 +436,14 @@ pub fn act(
     progress: &mut dyn FnMut(u64, u64),
 ) -> anyhow::Result<TorrentOutcome> {
     match action {
+        TorrentAction::File => save_file(
+            prowlarr,
+            link,
+            name,
+            dir,
+            settings,
+            &cache.join("torrent-staging"),
+        ),
         TorrentAction::Builtin => download(
             prowlarr,
             link,

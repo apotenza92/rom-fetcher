@@ -87,7 +87,7 @@ fn tools() -> Value {
                     "id": { "type": "string", "description": "A result, version or torrent id from search_roms." },
                     "directory": { "type": "string", "description": "Optional folder that replaces the configured download folder." },
                     "file": { "type": "string", "description": "Torrents only: the file name (or words in it) to get from the torrent." },
-                    "action": { "type": "string", "enum": ["builtin", "open", "prowlarr"], "description": "Torrents only: replace the user's torrent action. Use it only when the user asks." }
+                    "action": { "type": "string", "enum": ["file", "builtin", "open", "prowlarr"], "description": "Torrents only: replace the user's torrent action. Use it only when the user asks." }
                 },
                 "required": ["id"]
             },
@@ -120,7 +120,7 @@ fn tools() -> Value {
         },
         {
             "name": "update_setting",
-            "description": "Change one ROMFetcher setting. Keys: download_dir, regions (comma list such as 'usa,europe,japan'), group_versions, sort_by_platform, verify_downloads, platform_dir.<platform id>, hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>, source.<internet-archive|vimm|planet-emu|prowlarr>, prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders, torrent.action (builtin|open|prowlarr), torrent.bind_interface. Change settings only when the user asks.",
+            "description": "Change one ROMFetcher setting. Keys: download_dir, regions (comma list such as 'usa,europe,japan'), group_versions, sort_by_platform, verify_downloads, platform_dir.<platform id>, hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>, source.<internet-archive|vimm|planet-emu|prowlarr>, prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders, torrent.action (file|builtin|open|prowlarr), torrent.bind_interface. Change settings only when the user asks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -360,10 +360,13 @@ impl Server {
     fn torrent_download(&mut self, hit: &TorrentHit, args: &Value) -> anyhow::Result<Value> {
         let prowlarr = self.engine.prowlarr(&self.settings);
         let action = match args.get("action").and_then(Value::as_str) {
+            Some("file") => TorrentAction::File,
             Some("builtin") => TorrentAction::Builtin,
             Some("open") => TorrentAction::Open,
             Some("prowlarr") => TorrentAction::Prowlarr,
             Some(other) => anyhow::bail!("unknown action {other:?}"),
+            // Only the built-in client can get one file from a torrent.
+            None if args.get("file").is_some() => TorrentAction::Builtin,
             None => self.settings.torrent.action,
         };
         let staging = self.paths.cache_dir.join("torrent-staging");

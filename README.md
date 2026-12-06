@@ -65,12 +65,17 @@ a platform, packs (full sets) are marked, and equal torrents from different inde
 
 What happens with a torrent (setting `torrent.action`):
 
-- `builtin` (default): ROMFetcher downloads it with its own client (librqbit). From a pack it can get one
+- `file` (default): ROMFetcher saves the .torrent file in the game's download folder. No game data
+  downloads. When a site gives only a magnet link, ROMFetcher gets the metadata (the file list, not the
+  game) from peers and writes the .torrent file from it. Open the file in your torrent app.
+- `builtin`: ROMFetcher downloads it with its own client (librqbit). From a pack it can get one
   file, for example `GoldenEye 007 (USA).zip` from a full No-Intro set (CLI and MCP: `--file NAME`).
-- `open`: the magnet link or .torrent file opens in your torrent app. The window does this for packs.
+  The window shows a Cancel button for each download.
+- `open`: the magnet link or .torrent file opens in your torrent app.
 - `prowlarr`: Prowlarr sends it to its own download client.
 
-CAUTION: The built-in client connects to other peers from your own internet address. Set
+CAUTION: The built-in client connects to other peers from your own internet address. The `file` action
+also does this for a magnet link, but it gets only the metadata. Set
 `torrent.bind_interface` to a VPN network adapter (Linux and macOS), or use `open` with a torrent app that
 uses a VPN. Some internet providers block torrent sites by DNS; Prowlarr then cannot reach those indexers.
 

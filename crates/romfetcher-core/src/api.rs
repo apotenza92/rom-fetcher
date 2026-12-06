@@ -177,7 +177,7 @@ pub fn platforms() -> Vec<PlatformView> {
 /// `hide.<betas_and_protos|demos|hacks_and_translations|bad_dumps|unlicensed>`,
 /// `source.<internet-archive|vimm|planet-emu|prowlarr>`, `prowlarr.url`,
 /// `prowlarr.api_key`, `prowlarr.indexers` (comma list of ids),
-/// `prowlarr.min_seeders`, `torrent.action` (builtin, open or prowlarr),
+/// `prowlarr.min_seeders`, `torrent.action` (file, builtin, open or prowlarr),
 /// `torrent.bind_interface`.
 pub fn set_setting(settings: &mut Settings, key: &str, value: &str) -> anyhow::Result<()> {
     let flag = || -> anyhow::Result<bool> {
@@ -231,10 +231,11 @@ pub fn set_setting(settings: &mut Settings, key: &str, value: &str) -> anyhow::R
         }
         "torrent.action" => {
             settings.torrent.action = match value.trim().to_ascii_lowercase().as_str() {
+                "file" | "torrent" | "save" => TorrentAction::File,
                 "builtin" | "download" => TorrentAction::Builtin,
                 "open" | "app" => TorrentAction::Open,
                 "prowlarr" | "send" => TorrentAction::Prowlarr,
-                other => anyhow::bail!("use builtin, open or prowlarr, not {other:?}"),
+                other => anyhow::bail!("use file, builtin, open or prowlarr, not {other:?}"),
             }
         }
         "torrent.bind_interface" => {

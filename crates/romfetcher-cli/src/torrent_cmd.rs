@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, bail};
-use romfetcher_core::managed;
+use romfetcher_core::managed::{self, SetupEvent, SiteState};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::torrent::{self, TorrentContents, TorrentOutcome};
@@ -125,7 +125,7 @@ pub fn files(
     Ok(())
 }
 
-/// Download, open or send one torrent.
+/// Save, download, open or send one torrent.
 pub fn get(
     engine: &Engine,
     paths: &AppPaths,
@@ -135,7 +135,12 @@ pub fn get(
 ) -> anyhow::Result<()> {
     let prowlarr = engine.prowlarr(settings);
     let prowlarr = prowlarr.as_ref();
-    let action = args.action.unwrap_or(settings.torrent.action);
+    // Only the built-in client can get one file from a torrent.
+    let action = args.action.unwrap_or(if args.file.is_some() {
+        TorrentAction::Builtin
+    } else {
+        settings.torrent.action
+    });
     let staging = paths.cache_dir.join("torrent-staging");
     let mut only = None;
     if let Some(pattern) = args.file {
@@ -205,6 +210,7 @@ pub fn get(
         return Ok(());
     }
     match outcome {
+        TorrentOutcome::Saved { path, .. } => println!("saved {}", path.display()),
         TorrentOutcome::Downloaded { files } => {
             for f in files {
                 println!("saved {}", f.display());
@@ -234,9 +240,41 @@ pub fn prowlarr(
 ) -> anyhow::Result<()> {
     match sub {
         "setup" | "install" => {
-            let report = managed::install(paths, settings, flaresolverr, &mut |m| {
-                if !json {
-                    eprintln!("{m}")
+            let shown = std::sync::Mutex::new(0u64);
+            let report = managed::install(paths, settings, flaresolverr, &|event| {
+                if json {
+                    return;
+                }
+                match event {
+                    SetupEvent::Begin { step, text } => eprintln!("{}: {text}", step.title()),
+                    SetupEvent::Bytes { done, total, .. } => {
+                        let mut shown = shown.lock().unwrap();
+                        if done >= *shown + 25_000_000 || Some(done) == total {
+                            *shown = done;
+                            eprintln!(
+                                "  {} / {} MB",
+                                done / 1_000_000,
+                                total.map_or("?".into(), |t| (t / 1_000_000).to_string())
+                            );
+                        }
+                    }
+                    SetupEvent::End { step, ok, text } => {
+                        *shown.lock().unwrap() = 0;
+                        let mark = if ok { "done" } else { "skipped" };
+                        eprintln!("{} ({mark}): {text}", step.title())
+                    }
+                    SetupEvent::Site { name, state } => match state {
+                        SiteState::Checking {
+                            address,
+                            attempt,
+                            of,
+                        } => {
+                            eprintln!("  {name}: testing {address} ({attempt} of {of})")
+                        }
+                        SiteState::Added => eprintln!("  {name}: added"),
+                        SiteState::Present => eprintln!("  {name}: already added"),
+                        SiteState::Failed { reason } => eprintln!("  {name}: not added. {reason}"),
+                    },
                 }
             })?;
             settings.save(&paths.settings_file)?;
