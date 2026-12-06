@@ -15,6 +15,10 @@ Download the file for your system from the newest release on the Releases page.
 - **Windows x64:** `ROMFetcher-<version>-windows-x64.zip`. Extract the folder, then open
   `romfetcher.exe`. Windows SmartScreen can show "Windows protected your PC", because the app is not
   signed. Click "More info", then "Run anyway".
+- **macOS:** `ROMFetcher-<version>-macos-arm64.zip` (Apple silicon) or
+  `ROMFetcher-<version>-macos-x64.zip` (Intel). Extract it, then move `ROMFetcher.app` to
+  Applications. The app is signed with a Developer ID and notarized by Apple. It needs macOS 12
+  or later. The command-line program is `ROMFetcher.app/Contents/MacOS/romfetcher-cli`.
 - **Linux x64, one file:** `ROMFetcher-<version>-linux-x64.AppImage`. Make it executable
   (`chmod +x ROMFetcher-*.AppImage`), then open it. If the AppImage does not start, install FUSE
   (the `fuse3` or `libfuse2` package), or run it with `--appimage-extract-and-run`.
@@ -25,7 +29,8 @@ The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 
 graphics driver with Vulkan. Check the files against `SHA256SUMS.txt` from the same release.
 
 At the first start, ROMFetcher sets up torrent search in the background (about 500 MB, see "Torrent
-search"). A macOS build is not available yet.
+search"). On macOS, the setup installs Prowlarr only, because FlareSolverr has no macOS release. Thus
+Vimm's Lair downloads open the game page in your browser, and some torrent sites stay off.
 
 ## Sources
 

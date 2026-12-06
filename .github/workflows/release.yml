@@ -1,6 +1,7 @@
-# Build ROMFetcher for Windows x64 and Linux x64, test the packages on clean
-# machines, and publish a GitHub release when a tag such as v0.0.1 is pushed.
-# A run by hand (workflow_dispatch) builds and tests, but does not publish.
+# Build ROMFetcher for Windows x64, Linux x64 and macOS (Apple silicon and
+# Intel), test the packages on clean machines, and publish a GitHub release
+# when a tag such as v0.0.1 is pushed. A run by hand (workflow_dispatch)
+# builds, signs and tests, but does not publish.
 name: Release
 
 on:
@@ -13,6 +14,7 @@ permissions:
 
 env:
   CARGO_INCREMENTAL: "0"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
   build:
@@ -26,6 +28,10 @@ jobs:
           # run on more Linux systems.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,6 +121,58 @@ jobs:
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream "$app" "out/ROMFetcher-$version-linux-x64.AppImage"
+      - name: Package, sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_NOTARYTOOL_ISSUER_ID: ${{ secrets.APPLE_NOTARYTOOL_ISSUER_ID }}
+          APPLE_NOTARYTOOL_KEY_ID: ${{ secrets.APPLE_NOTARYTOOL_KEY_ID }}
+          APPLE_NOTARYTOOL_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARYTOOL_KEY_P8_BASE64 }}
+          APPLE_SIGNING_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_SIGNING_CERTIFICATE_P12_BASE64 }}
+          APPLE_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_SIGNING_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_CERTIFICATE_SHA256: ${{ vars.APPLE_SIGNING_CERTIFICATE_SHA256 }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for value in APPLE_NOTARYTOOL_ISSUER_ID APPLE_NOTARYTOOL_KEY_ID APPLE_NOTARYTOOL_KEY_P8_BASE64 APPLE_SIGNING_CERTIFICATE_P12_BASE64 APPLE_SIGNING_CERTIFICATE_PASSWORD APPLE_SIGNING_CERTIFICATE_SHA256 APPLE_SIGNING_IDENTITY APPLE_TEAM_ID; do
+            test -n "${!value}" || { echo "::error::$value is not set"; exit 1; }
+          done
+          version="$(cargo pkgid -p romfetcher | sed 's/.*[#@]//')"
+          signing="$RUNNER_TEMP/signing"
+          keychain="$signing/signing.keychain-db"
+          mkdir -p "$signing"
+          chmod 700 "$signing"
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$signing"' EXIT
+          printf '%s' "$APPLE_SIGNING_CERTIFICATE_P12_BASE64" | base64 -D > "$signing/original.p12"
+          printf '%s' "$APPLE_NOTARYTOOL_KEY_P8_BASE64" | base64 -D > "$signing/AuthKey.p8"
+          printf '%s' "$APPLE_SIGNING_CERTIFICATE_PASSWORD" > "$signing/p12-password"
+          chmod 600 "$signing/original.p12" "$signing/AuthKey.p8" "$signing/p12-password"
+          # Wrap the certificate again in legacy PKCS#12, which security import
+          # reads. This needs OpenSSL 3 (the LibreSSL in macOS has no -legacy).
+          openssl=
+          for candidate in /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl /opt/homebrew/bin/openssl /usr/local/bin/openssl; do
+            if [[ -x "$candidate" ]] && "$candidate" pkcs12 -help 2>&1 | grep -q -- -legacy; then openssl="$candidate"; break; fi
+          done
+          test -n "$openssl"
+          "$openssl" pkcs12 -legacy -in "$signing/original.p12" -passin "file:$signing/p12-password" -nodes -out "$signing/combined.pem"
+          "$openssl" pkcs12 -legacy -export -in "$signing/combined.pem" -passout pass:romfetcher-disposable-import -out "$signing/import.p12" -name 'ROMFetcher Developer ID'
+          rm -f "$signing/combined.pem"
+          security create-keychain -p '' "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p '' "$keychain"
+          security import "$signing/import.p12" -k "$keychain" -P romfetcher-disposable-import -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k '' "$keychain" > /dev/null
+          read -r -a keychains <<< "$(security list-keychains -d user | tr -d '"' | xargs)"
+          security list-keychains -d user -s "$keychain" "${keychains[@]}"
+          fingerprint="$(security find-certificate -a -Z -c "$APPLE_SIGNING_IDENTITY" "$keychain" | awk '/SHA-256 hash:/ { print $3 }' | head -1)"
+          expected="$(printf '%s' "$APPLE_SIGNING_CERTIFICATE_SHA256" | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
+          if [[ "$fingerprint" != "$expected" ]]; then
+            echo "::error::the signing certificate does not match APPLE_SIGNING_CERTIFICATE_SHA256"
+            exit 1
+          fi
+          xcrun notarytool store-credentials romfetcher-notary --key "$signing/AuthKey.p8" --key-id "$APPLE_NOTARYTOOL_KEY_ID" --issuer "$APPLE_NOTARYTOOL_ISSUER_ID" --keychain "$keychain"
+          SIGN_IDENTITY="$APPLE_SIGNING_IDENTITY" NOTARY_PROFILE=romfetcher-notary \
+            packaging/macos/package.sh "${{ matrix.target }}" "$version" out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: package-${{ matrix.target }}
@@ -133,7 +191,12 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       ROMFETCHER_HOME: ${{ github.workspace }}/rf-home
     steps:
@@ -154,6 +217,15 @@ jobs:
           sudo apt-get install --yes --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 imagemagick x11-apps libfuse2t64
           chmod +x pkg/*.AppImage
           mkdir app && tar -xzf pkg/*.tar.gz -C app
+      - name: Unpack and check the signature (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          mkdir app
+          ditto -x -k pkg/*.zip app
+          codesign --verify --deep --strict --verbose=2 app/ROMFetcher.app
+          spctl --assess --type execute --verbose=2 app/ROMFetcher.app
+          xcrun stapler validate app/ROMFetcher.app
       - name: The window opens (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -188,6 +260,19 @@ jobs:
           pkill -f Prowlarr || true
           pkill -f flaresolverr || true
           cat appimage.log
+      - name: The window opens (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          ROMFETCHER_HOME="$PWD/rf-window-home" app/ROMFetcher.app/Contents/MacOS/romfetcher > app.log 2>&1 &
+          pid=$!
+          sleep 15
+          screencapture -x window-macos.png || echo "no screenshot"
+          if ! kill -0 "$pid" 2>/dev/null; then cat app.log; echo "the window closed"; exit 1; fi
+          kill "$pid"
+          # The first start sets up torrent search: stop what it started.
+          pkill -f Prowlarr || true
+          cat app.log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

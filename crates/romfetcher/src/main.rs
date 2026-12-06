@@ -1579,11 +1579,52 @@ impl Render for MainView {
     }
 }
 
+actions!(romfetcher, [Quit, HideApp, HideOthers, ShowAll]);
+
+/// The menu bar and its keys. macOS shows the menus. On Windows and Linux,
+/// the keys work and the menus are not visible.
+fn set_up_menus(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        managed::stop(&AppPaths::standard());
+        cx.quit();
+    });
+    cx.on_action(|_: &HideApp, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-h", HideApp, None),
+            KeyBinding::new("alt-cmd-h", HideOthers, None),
+        ]);
+    }
+    use gpui_component::input as edit;
+    cx.set_menus([
+        Menu::new("ROMFetcher").items([
+            MenuItem::action("Hide ROMFetcher", HideApp),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit ROMFetcher", Quit),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", edit::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", edit::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", edit::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", edit::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", edit::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", edit::SelectAll, OsAction::SelectAll),
+        ]),
+    ]);
+}
+
 fn main() {
     let app = gpui_platform::application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::sync_system_appearance(None, cx);
+        set_up_menus(cx);
         // Stop ROMFetcher's own Prowlarr and FlareSolverr with the window.
         cx.on_window_closed(|cx, id| {
             if MAIN_WINDOW.get() == Some(&id) || cx.windows().is_empty() {
