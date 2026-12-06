@@ -249,12 +249,19 @@ jobs:
           set -euo pipefail
           Xvfb :99 -screen 0 1280x800x24 &
           export DISPLAY=:99
+          # The test machine has no graphics card: use the Vulkan software driver.
+          VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"
+          export VK_ICD_FILENAMES
           sleep 2
-          ROMFETCHER_HOME="$PWD/rf-window-home" ./pkg/*.AppImage > appimage.log 2>&1 &
+          ROMFETCHER_HOME="$PWD/rf-window-home" RUST_LOG=info ./pkg/*.AppImage > appimage.log 2>&1 &
           pid=$!
-          sleep 15
+          sleep 20
           import -window root window-linux.png
           if ! kill -0 "$pid" 2>/dev/null; then cat appimage.log; echo "the window closed"; exit 1; fi
+          # A screen with no window is all black.
+          brightest="$(convert window-linux.png -format '%[fx:maxima]' info:)"
+          echo "brightest pixel: $brightest"
+          if [ "$brightest" = "0" ]; then cat appimage.log; echo "the window did not draw"; exit 1; fi
           kill "$pid"
           # The first start sets up torrent search: stop what it started.
           pkill -f Prowlarr || true

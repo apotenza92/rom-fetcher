@@ -1653,6 +1653,13 @@ fn main() {
                 })
                 .expect("could not open the window");
             let _ = MAIN_WINDOW.set(handle.window_id());
+            // Bring the app and its window to the front. macOS can open the
+            // window behind other apps, and on X11 a window that never gets
+            // the focus can stay black until the mouse moves over it.
+            let _ = handle.update(cx, |_, window, cx| {
+                cx.activate(true);
+                window.activate_window();
+            });
         })
         .detach();
     });
