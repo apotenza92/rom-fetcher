@@ -155,22 +155,34 @@ impl Prowlarr {
         indexers: &[u32],
         min_seeders: u32,
     ) -> anyhow::Result<Vec<TorrentHit>> {
-        let mut params: Vec<(&str, String)> = vec![
-            ("query", query.to_string()),
-            ("type", "search".into()),
-            ("limit", "100".into()),
-        ];
-        params.extend(CATEGORIES.iter().map(|c| ("categories", c.to_string())));
-        params.extend(indexers.iter().map(|i| ("indexerIds", i.to_string())));
-        let releases: Vec<Release> = self
-            .get("/api/v1/search")
-            .query(&params)
-            .send()
-            .context("Prowlarr did not answer")?
-            .error_for_status()
-            .context("Prowlarr refused the search (check the URL and API key)")?
-            .json()
-            .context("Prowlarr gave an answer that is not a result list")?;
+        // Torrent names use the site's own words: also search one other
+        // form of the query ("final fantasy x" for "final fantasy 10").
+        let variants: Vec<String> = crate::search::query_variants(query)
+            .into_iter()
+            .take(2)
+            .collect();
+        let answers: Vec<anyhow::Result<Vec<Release>>> = std::thread::scope(|scope| {
+            let runs: Vec<_> = variants
+                .iter()
+                .map(|v| scope.spawn(move || self.search_once(v, indexers)))
+                .collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let mut releases = Vec::new();
+        let mut first_error = None;
+        for answer in answers {
+            match answer {
+                Ok(r) => releases.extend(r),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if releases.is_empty()
+            && let Some(e) = first_error
+        {
+            return Err(e);
+        }
         let q = Query::new(query);
         let hits = releases
             .into_iter()
@@ -179,6 +191,24 @@ impl Prowlarr {
             .filter_map(|r| to_hit(r, &self.key, &q))
             .collect();
         Ok(merge(hits))
+    }
+
+    fn search_once(&self, query: &str, indexers: &[u32]) -> anyhow::Result<Vec<Release>> {
+        let mut params: Vec<(&str, String)> = vec![
+            ("query", query.to_string()),
+            ("type", "search".into()),
+            ("limit", "100".into()),
+        ];
+        params.extend(CATEGORIES.iter().map(|c| ("categories", c.to_string())));
+        params.extend(indexers.iter().map(|i| ("indexerIds", i.to_string())));
+        self.get("/api/v1/search")
+            .query(&params)
+            .send()
+            .context("Prowlarr did not answer")?
+            .error_for_status()
+            .context("Prowlarr refused the search (check the URL and API key)")?
+            .json()
+            .context("Prowlarr gave an answer that is not a result list")
     }
 
     /// Ask Prowlarr to send a result to its own download client.

@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context as _, bail};
 use romfetcher_core::api::{self, find_version, game_view};
 use romfetcher_core::download::{VersionOutcome, download_version};
-use romfetcher_core::{AppPaths, Engine, Settings};
+use romfetcher_core::{AppPaths, Engine, Settings, managed};
 
 const USAGE: &str = "\
 romfetcher-cli: search ROM sites and download games
@@ -109,7 +109,14 @@ fn parse_args() -> anyhow::Result<Args> {
 }
 
 fn main() {
-    if let Err(e) = run() {
+    let result = run();
+    // Stop the Prowlarr and FlareSolverr that this run started, unless the
+    // user asked for them (`prowlarr setup` or `prowlarr start`).
+    let keep = std::env::args().nth(1).is_some_and(|c| c == "prowlarr");
+    if managed::started_here() && !keep {
+        managed::stop(&AppPaths::standard());
+    }
+    if let Err(e) = result {
         eprintln!("error: {e:#}");
         std::process::exit(1);
     }

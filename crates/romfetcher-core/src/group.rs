@@ -217,11 +217,18 @@ pub fn group_results(query: &str, entries: Vec<RomEntry>, settings: &Settings) -
                 groups.push(GameGroup {
                     title: e.parsed.display_title.clone(),
                     platform: e.platform,
-                    score: q.score(&e.parsed.title).unwrap_or(0.0),
+                    // -1: the site found it, but the title does not match.
+                    score: q.score(&e.parsed.title).unwrap_or(-1.0),
                     versions: vec![v],
                 });
             }
         }
+    }
+
+    // Sites also return loose matches ("Final Fantasy Adventure" for "final
+    // fantasy x"). Keep them only when no title matches the query.
+    if groups.iter().any(|g| g.score >= 0.0) {
+        groups.retain(|g| g.score >= 0.0);
     }
 
     // Step 4: rank versions, then games.

@@ -335,13 +335,39 @@ pub fn ensure_running(paths: &AppPaths, settings: &Settings) -> anyhow::Result<(
     if !settings.prowlarr.managed {
         return Ok(());
     }
+    // Searches that run at the same time start the programs only once.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
     let client = Prowlarr::new(&settings.prowlarr).context("Prowlarr is not set up")?;
     if client.status().is_ok() {
         return Ok(());
     }
+    if port_answers(PORT) {
+        anyhow::bail!(
+            "another program uses port {PORT}, so ROMFetcher cannot start its Prowlarr. \
+             Close the other program (for example a second ROMFetcher), then try again"
+        );
+    }
     let l = layout(paths);
     start(&l, settings)?;
     wait_ready(&client, Duration::from_secs(60)).map(|_| ())
+}
+
+/// True when this process started Prowlarr or FlareSolverr. A command-line
+/// run stops them again when it ends.
+pub fn started_here() -> bool {
+    STARTED_HERE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static STARTED_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True when a program accepts connections on this local port.
+fn port_answers(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
 }
 
 /// Stop the managed processes.
@@ -369,12 +395,14 @@ pub fn stop(paths: &AppPaths) {
 fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
     let _ = settings;
     let fs_exe = flaresolverr_exe(l);
-    if fs_exe.exists() {
+    // A FlareSolverr that already runs is used as it is.
+    if fs_exe.exists() && !port_answers(FLARESOLVERR_PORT) {
         let mut cmd = Command::new(&fs_exe);
         cmd.env("PORT", FLARESOLVERR_PORT.to_string())
             .env("HOST", "127.0.0.1")
             .env("HEADLESS", "true");
         if let Ok(child) = spawn_detached(cmd, &l.root.join("flaresolverr.log")) {
+            STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = std::fs::write(l.root.join("flaresolverr.pid"), child.to_string());
         }
     }
@@ -386,6 +414,7 @@ fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
     cmd.arg("-nobrowser")
         .arg(format!("-data={}", native(&l.data)));
     let pid = spawn_detached(cmd, &l.root.join("prowlarr.log"))?;
+    STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
     std::fs::write(l.root.join("prowlarr.pid"), pid.to_string())?;
     Ok(())
 }

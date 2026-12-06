@@ -18,17 +18,18 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Icon, IconName, Root, Sizable as _, Theme, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Root, Sizable as _, Theme, h_flex, v_flex};
 use romfetcher_core::download::{VersionOutcome, download_version};
 use romfetcher_core::managed;
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::torrent::{self, TorrentOutcome};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Region, Settings, SourceId};
-use setup::{SetupState, SetupView, SharedSetup};
+use setup::{SetupState, SharedSetup, TorrentPanel};
 
 /// The main window. When it closes, the app stops.
 static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
@@ -77,7 +78,6 @@ struct MainView {
     jobs: Jobs,
     /// The torrent search setup, from when it starts.
     setup: Option<SharedSetup>,
-    setup_window: Option<WindowHandle<Root>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,7 +97,7 @@ impl MainView {
             }
         });
         // Start the managed Prowlarr now, so that the first search is quick.
-        if settings.prowlarr.managed {
+        if settings.prowlarr.managed && settings.source_enabled(SourceId::Prowlarr) {
             let (p, s) = (paths.clone(), settings.clone());
             cx.background_spawn(async move {
                 let _ = managed::ensure_running(&p, &s);
@@ -124,7 +124,6 @@ impl MainView {
             torrents: Vec::new(),
             jobs: Arc::new(Mutex::new(Vec::new())),
             setup: None,
-            setup_window: None,
             ticking: false,
             _subscriptions: vec![subscription],
         }
@@ -443,42 +442,58 @@ impl MainView {
         cx.notify();
     }
 
-    fn show_setup_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.setup_window
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
+    /// Open the "Torrent search" modal.
+    fn open_torrents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.weak_entity();
+        let panel = cx.new(|cx| TorrentPanel::new(me, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("Torrent search")
+                .w(px(580.))
+                .child(panel.clone())
+        });
+    }
+
+    /// Turn torrent search on: set it up the first time, else start it.
+    fn turn_on_torrents(&mut self, cx: &mut Context<Self>) {
+        if self.settings.prowlarr.configured() {
+            self.set_torrents_enabled(true, cx);
+        } else {
+            self.set_up_torrents(cx);
         }
-        let Some(state) = self.setup.clone() else {
-            return;
-        };
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(560.), px(600.)), cx)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Turn on torrent search".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        self.setup_window = cx
-            .open_window(options, |window, cx| {
-                let view = cx.new(|cx| SetupView::new(state, cx));
-                cx.new(|cx| Root::new(view, window, cx))
+    }
+
+    /// Turn torrent search on or off. Off stops Prowlarr and FlareSolverr,
+    /// but keeps them installed.
+    fn set_torrents_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.settings.sources.insert(SourceId::Prowlarr, enabled);
+        self.save_settings();
+        let (paths, settings) = (self.paths.clone(), self.settings.clone());
+        if enabled {
+            cx.background_spawn(async move {
+                let _ = managed::ensure_running(&paths, &settings);
             })
-            .ok();
+            .detach();
+        } else {
+            self.setup = None;
+            self.torrents.clear();
+            self.torrents_pending = false;
+            self.torrents_status = None;
+            self.update_status();
+            if settings.prowlarr.managed {
+                cx.background_spawn(async move { managed::stop(&paths) })
+                    .detach();
+            }
+        }
+        cx.notify();
     }
 
     fn set_up_torrents(&mut self, cx: &mut Context<Self>) {
         if self.setup_running() {
-            self.show_setup_window(cx);
             return;
         }
         let state: SharedSetup = Arc::new(Mutex::new(SetupState::new()));
         self.setup = Some(state.clone());
-        self.setup_window = None;
-        self.show_setup_window(cx);
         let paths = self.paths.clone();
         let mut settings = self.settings.clone();
         self.tick(cx);
@@ -496,6 +511,7 @@ impl MainView {
                 let outcome = match result {
                     Ok((report, settings)) => {
                         this.settings.prowlarr = settings.prowlarr;
+                        this.settings.sources.insert(SourceId::Prowlarr, true);
                         this.save_settings();
                         let text = match report.indexers_added.len() + report.indexers_failed.len()
                         {
@@ -738,17 +754,19 @@ fn human_size(bytes: u64) -> String {
 }
 
 impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let dialog_layer = Root::render_dialog_layer(window, cx);
         let mut list = v_flex().flex_none();
-        if self.games.is_empty() && self.torrents.is_empty() && self.search_id > 0 {
-            list = list.child(div().p_8().text_color(theme.muted_foreground).child(
-                if self.searching || self.torrents_pending {
-                    "Searching\u{2026}"
-                } else {
-                    "No results."
-                },
-            ));
+        // The status line shows the search while it runs.
+        let finished = self.search_id > 0 && !self.searching && !self.torrents_pending;
+        if finished && self.games.is_empty() && self.torrents.is_empty() {
+            list = list.child(
+                div()
+                    .p_8()
+                    .text_color(theme.muted_foreground)
+                    .child("No results."),
+            );
         }
         let games: Vec<AnyElement> = self
             .games
@@ -783,29 +801,24 @@ impl Render for MainView {
             .first()
             .map(|r| r.label())
             .unwrap_or("Any");
-        let torrent_control = if self.setup_running() {
-            Button::new("torrents")
-                .label("Torrents: setting up\u{2026}")
-                .small()
-                .ghost()
-                .on_click(cx.listener(|this, _, _, cx| this.show_setup_window(cx)))
-                .into_any_element()
-        } else if self.settings.prowlarr.configured() {
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Torrents: on")
-                .into_any_element()
+        // Every control in the bottom bar is the same small ghost button.
+        let bar_button =
+            |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
+        let torrent_label = if self.setup_running() {
+            "Torrents: setting up\u{2026}"
+        } else if self.settings.prowlarr.configured()
+            && self.settings.source_enabled(SourceId::Prowlarr)
+        {
+            "Torrents: on"
         } else {
-            Button::new("torrents")
-                .label("Turn on torrent search")
-                .small()
-                .outline()
-                .on_click(cx.listener(|this, _, _, cx| this.set_up_torrents(cx)))
-                .into_any_element()
+            "Torrents: off"
         };
+        let torrent_control = bar_button("torrents", torrent_label.into())
+            .on_click(cx.listener(|this, _, window, cx| this.open_torrents(window, cx)));
+        let dir = self.settings.download_dir.clone();
 
         v_flex()
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -850,59 +863,36 @@ impl Render for MainView {
                     .border_color(theme.border)
                     .text_sm()
                     .child(
-                        // The download folder: click it to choose another one.
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_1()
+                            .gap_1p5()
+                            .text_color(theme.muted_foreground)
+                            .child(div().min_w_0().truncate().child(format!(
+                                "Downloads folder: {}",
+                                self.settings.download_dir.display()
+                            )))
                             .child(
-                                h_flex()
-                                    .id("folder")
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .gap_1p5()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .text_color(theme.muted_foreground)
-                                    .hover(|s| s.bg(theme.secondary).text_color(theme.foreground))
-                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
-                                    .child(Icon::new(IconName::Folder).small().flex_none())
-                                    .child(div().min_w_0().truncate().child(format!(
-                                        "Saves to {}",
-                                        self.settings.download_dir.display()
-                                    )))
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.foreground)
-                                            .child("Change"),
-                                    ),
+                                bar_button("folder", "Change".into())
+                                    .flex_none()
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                             )
-                            .child({
-                                let dir = self.settings.download_dir.clone();
-                                Button::new("open-folder")
-                                    .label("Open")
-                                    .small()
-                                    .ghost()
+                            .child(
+                                bar_button("open-folder", "Open".into())
                                     .flex_none()
                                     .on_click(move |_, _, cx| {
                                         let _ = std::fs::create_dir_all(&dir);
                                         cx.open_with_system(&dir);
-                                    })
-                            }),
+                                    }),
+                            ),
                     )
                     .child(
-                        Button::new("region")
-                            .label(format!("Region: {region}"))
-                            .small()
-                            .ghost()
+                        bar_button("region", format!("Region: {region}"))
                             .on_click(cx.listener(|this, _, _, cx| this.next_region(cx))),
                     )
                     .child(torrent_control),
             )
+            .children(dialog_layer)
     }
 }
 

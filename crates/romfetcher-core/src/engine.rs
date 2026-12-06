@@ -80,6 +80,9 @@ impl Engine {
         let mut entries: Vec<RomEntry> = Vec::new();
         let mut torrents: Vec<TorrentHit> = Vec::new();
         if !query.is_empty() {
+            // Each site also gets the other ways to write the query
+            // ("final fantasy x" for "final fantasy 10").
+            let variants = crate::search::query_variants(&query);
             let (results, torrent_result) = std::thread::scope(|scope| {
                 let prowlarr = scope.spawn(|| {
                     let start = Instant::now();
@@ -97,10 +100,34 @@ impl Engine {
                     .iter()
                     .filter(|s| settings.source_enabled(s.id()) && s.id() != SourceId::Prowlarr)
                     .map(|s| {
-                        let q = query.as_str();
+                        let variants = &variants;
                         scope.spawn(move || {
                             let start = Instant::now();
-                            (s.id(), s.search(q), start.elapsed())
+                            let result = std::thread::scope(|inner| {
+                                let runs: Vec<_> = variants
+                                    .iter()
+                                    .map(|v| inner.spawn(move || s.search(v)))
+                                    .collect();
+                                let mut rows = Vec::new();
+                                let mut first_error = None;
+                                let mut any_ok = false;
+                                for run in runs {
+                                    match run.join().unwrap() {
+                                        Ok(r) => {
+                                            any_ok = true;
+                                            rows.extend(r);
+                                        }
+                                        Err(e) => {
+                                            first_error.get_or_insert(e);
+                                        }
+                                    }
+                                }
+                                match (any_ok, first_error) {
+                                    (false, Some(e)) => Err(e),
+                                    _ => Ok(dedup_entries(rows)),
+                                }
+                            });
+                            (s.id(), result, start.elapsed())
                         })
                     })
                     .collect();
@@ -162,4 +189,12 @@ pub fn already_downloaded(entry: &RomEntry, settings: &Settings) -> bool {
         .file_name
         .as_deref()
         .is_some_and(|name| settings.target_dir(entry.platform).join(name).exists())
+}
+
+/// Remove rows that two forms of the query both found.
+fn dedup_entries(rows: Vec<RomEntry>) -> Vec<RomEntry> {
+    let mut seen = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter(|r| seen.insert((r.page_url.clone(), r.name.clone(), r.platform)))
+        .collect()
 }
