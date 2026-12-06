@@ -134,13 +134,12 @@ impl Render for TorrentPanel {
         let Some(main) = self.main.upgrade() else {
             return div().into_any_element();
         };
-        let (setup, installed, enabled, url) = {
+        let (setup, installed, enabled) = {
             let m = main.read(cx);
             (
                 m.setup.clone(),
                 m.settings.prowlarr.configured(),
                 m.settings.source_enabled(SourceId::Prowlarr),
-                m.settings.prowlarr.url.clone(),
             )
         };
         let running = setup.as_ref().is_some_and(|s| s.lock().unwrap().running());
@@ -166,13 +165,14 @@ impl Render for TorrentPanel {
                             m.update(cx, |m, cx| m.set_torrents_enabled(false, cx))
                         }),
                 )
-                .child(
+                .child({
+                    let m = main.clone();
                     Button::new("torrents-sites")
                         .label("Manage sites")
                         .small()
                         .ghost()
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                );
+                        .on_click(move |_, _, cx| m.update(cx, |m, cx| m.open_prowlarr(cx)))
+                });
         } else if !running {
             let m = main.clone();
             actions = actions.child(

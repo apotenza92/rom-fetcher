@@ -21,23 +21,79 @@ use gpui::*;
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, Root, Sizable as _, Theme, h_flex, v_flex};
 use romfetcher_core::download::{VersionOutcome, download_version};
 use romfetcher_core::managed;
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::torrent::{self, TorrentOutcome};
-use romfetcher_core::{AppPaths, Engine, GameGroup, Region, Settings, SourceId};
+use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
 use setup::{SetupState, SharedSetup, TorrentPanel};
 
 /// The main window. When it closes, the app stops.
 static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
 
-const MAX_GAMES: usize = 40;
-const MAX_TORRENTS: usize = 25;
-/// The regions that the region button steps through.
-const REGIONS: [Region; 4] = [Region::Usa, Region::Europe, Region::Japan, Region::World];
+/// The rows that a tab shows first. Scrolling near the end shows more.
+const PAGE: usize = 16;
+/// The regions that come first in the region filter.
+const MAIN_REGIONS: [Region; 4] = [Region::Usa, Region::Europe, Region::Japan, Region::World];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResultsTab {
+    Sites,
+    Torrents,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteSort {
+    Match,
+    Title,
+    Platform,
+}
+
+impl SiteSort {
+    const ALL: [SiteSort; 3] = [SiteSort::Match, SiteSort::Title, SiteSort::Platform];
+
+    fn label(self) -> &'static str {
+        match self {
+            SiteSort::Match => "Best match",
+            SiteSort::Title => "Title",
+            SiteSort::Platform => "Platform",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TorrentSort {
+    Match,
+    Seeders,
+    Largest,
+    Smallest,
+    Newest,
+}
+
+impl TorrentSort {
+    const ALL: [TorrentSort; 5] = [
+        TorrentSort::Match,
+        TorrentSort::Seeders,
+        TorrentSort::Largest,
+        TorrentSort::Smallest,
+        TorrentSort::Newest,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            TorrentSort::Match => "Best match",
+            TorrentSort::Seeders => "Most seeders",
+            TorrentSort::Largest => "Largest",
+            TorrentSort::Smallest => "Smallest",
+            TorrentSort::Newest => "Newest",
+        }
+    }
+}
 
 #[derive(Clone)]
 enum JobState {
@@ -69,12 +125,26 @@ struct MainView {
     input: Entity<InputState>,
     searching: bool,
     torrents_pending: bool,
+    /// True when the torrent sites were searched for the last query.
+    torrents_searched: bool,
     search_id: u64,
+    last_query: String,
     games_status: Option<String>,
     torrents_status: Option<String>,
-    status: SharedString,
+    /// A short message in the toolbar, for example an error.
+    notice: SharedString,
     games: Vec<GameGroup>,
     torrents: Vec<TorrentHit>,
+    tab: ResultsTab,
+    site_sort: SiteSort,
+    torrent_sort: TorrentSort,
+    /// Filters. `None` shows all.
+    platform: Option<Platform>,
+    region: Option<Region>,
+    show_packs: bool,
+    /// The rows that the open tab shows now.
+    row_limit: usize,
+    results_scroll: ScrollHandle,
     jobs: Jobs,
     /// The torrent search setup, from when it starts.
     setup: Option<SharedSetup>,
@@ -104,11 +174,6 @@ impl MainView {
             })
             .detach();
         }
-        let status = if settings.prowlarr.configured() {
-            "Type a game name and press Enter."
-        } else {
-            "Type a game name and press Enter. Turn on torrent search below for more results."
-        };
         MainView {
             paths,
             settings,
@@ -116,12 +181,22 @@ impl MainView {
             input,
             searching: false,
             torrents_pending: false,
+            torrents_searched: false,
             search_id: 0,
+            last_query: String::new(),
             games_status: None,
             torrents_status: None,
-            status: status.into(),
+            notice: SharedString::default(),
             games: Vec::new(),
             torrents: Vec::new(),
+            tab: ResultsTab::Sites,
+            site_sort: SiteSort::Match,
+            torrent_sort: TorrentSort::Match,
+            platform: None,
+            region: None,
+            show_packs: true,
+            row_limit: PAGE,
+            results_scroll: ScrollHandle::new(),
             jobs: Arc::new(Mutex::new(Vec::new())),
             setup: None,
             ticking: false,
@@ -131,7 +206,7 @@ impl MainView {
 
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save(&self.paths.settings_file) {
-            self.status = format!("Could not save the settings: {e:#}").into();
+            self.notice = format!("Could not save the settings: {e:#}").into();
         }
     }
 
@@ -142,20 +217,22 @@ impl MainView {
         }
         // A new search replaces the old one; late answers for the old one are dropped.
         self.search_id += 1;
+        self.last_query = query.clone();
         let id = self.search_id;
         self.searching = true;
         self.games.clear();
         self.torrents.clear();
+        self.tab = ResultsTab::Sites;
+        self.platform = None;
+        self.reset_rows();
         self.games_status = None;
         self.torrents_status = None;
-        let with_torrents =
-            self.settings.prowlarr.configured() && self.settings.source_enabled(SourceId::Prowlarr);
-        self.torrents_pending = with_torrents;
-        self.status = format!("Searching for \u{201c}{query}\u{201d}\u{2026}").into();
+        self.torrents_pending = false;
+        self.torrents_searched = false;
         cx.notify();
 
-        // Sites first: torrent indexers can take a minute, so their results
-        // come in a second list when they arrive.
+        // The ROM & ISO sites. Torrent sites are searched when the user asks
+        // (Torrents tab), or when these sites find nothing.
         let engine = self.engine.clone();
         let mut site_settings = self.settings.clone();
         site_settings.sources.insert(SourceId::Prowlarr, false);
@@ -175,69 +252,207 @@ impl MainView {
                     .filter(|r| r.error.is_some())
                     .map(|r| r.source.name())
                     .collect();
-                let mut text = format!("{} games", outcome.groups.len());
-                if !errors.is_empty() {
-                    text.push_str(&format!(" (not answering: {})", errors.join(", ")));
+                this.games_status = Some(if errors.is_empty() {
+                    String::new()
+                } else {
+                    format!("Not answering: {}", errors.join(", "))
+                });
+                this.games = outcome.groups;
+                // Nothing on the ROM & ISO sites: try the torrent sites.
+                if this.games.is_empty() && this.torrents_on() {
+                    this.tab = ResultsTab::Torrents;
+                    this.search_torrents(cx);
                 }
-                this.games_status = Some(text);
-                this.games = outcome.groups.into_iter().take(MAX_GAMES).collect();
-                this.update_status();
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
 
-        if with_torrents {
-            let engine = self.engine.clone();
-            let settings = self.settings.clone();
-            cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_spawn(async move {
-                        engine.prowlarr(&settings).map(|p| {
-                            p.search(
-                                &query,
-                                &settings.prowlarr.indexers,
-                                settings.prowlarr.min_seeders,
-                            )
-                        })
+    fn torrents_on(&self) -> bool {
+        self.settings.prowlarr.configured() && self.settings.source_enabled(SourceId::Prowlarr)
+    }
+
+    /// Search the torrent sites for the last query. This runs when the user
+    /// asks, or when the ROM & ISO sites find nothing.
+    fn search_torrents(&mut self, cx: &mut Context<Self>) {
+        if !self.torrents_on() || self.torrents_pending || self.last_query.is_empty() {
+            return;
+        }
+        let id = self.search_id;
+        let query = self.last_query.clone();
+        self.torrents_searched = true;
+        self.torrents_pending = true;
+        self.torrents.clear();
+        self.torrents_status = None;
+        self.reset_rows();
+        cx.notify();
+        let engine = self.engine.clone();
+        let settings = self.settings.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    engine.prowlarr(&settings).map(|p| {
+                        p.search(
+                            &query,
+                            &settings.prowlarr.indexers,
+                            settings.prowlarr.min_seeders,
+                        )
                     })
-                    .await;
-                this.update(cx, |this, cx| {
-                    if this.search_id != id {
-                        return;
-                    }
-                    this.torrents_pending = false;
-                    this.torrents_status = Some(match result {
-                        Some(Ok(hits)) => {
-                            let text = format!("{} torrents", hits.len());
-                            this.torrents = hits.into_iter().take(MAX_TORRENTS).collect();
-                            text
-                        }
-                        Some(Err(e)) => format!("torrent search failed: {e:#}"),
-                        None => "torrent search is off".into(),
-                    });
-                    this.update_status();
-                    cx.notify();
                 })
-                .ok();
+                .await;
+            this.update(cx, |this, cx| {
+                if this.search_id != id {
+                    return;
+                }
+                this.torrents_pending = false;
+                this.torrents_status = Some(match result {
+                    Some(Ok(hits)) => {
+                        this.torrents = hits;
+                        String::new()
+                    }
+                    Some(Err(e)) => format!("Torrent search failed: {e:#}"),
+                    None => "Torrent search is off.".into(),
+                });
+                cx.notify();
             })
-            .detach();
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Open Prowlarr's own page, to add or remove torrent sites. ROMFetcher
+    /// starts its Prowlarr first when it does not run.
+    fn open_prowlarr(&mut self, cx: &mut Context<Self>) {
+        let (paths, settings) = (self.paths.clone(), self.settings.clone());
+        let url = settings.prowlarr.url.clone();
+        self.notice = "Starting Prowlarr\u{2026}".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if settings.prowlarr.managed {
+                        managed::ensure_running(&paths, &settings)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        cx.open_url(&url);
+                        this.notice = SharedString::default();
+                    }
+                    Err(e) => this.notice = format!("Could not start Prowlarr: {e:#}").into(),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Show the first page of rows again, from the top.
+    fn reset_rows(&mut self) {
+        self.row_limit = PAGE;
+        self.results_scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    /// Show more rows when the list is scrolled near its end.
+    fn load_more_if_near_end(&mut self, cx: &mut Context<Self>) {
+        let max = self.results_scroll.max_offset().y;
+        let scrolled = -self.results_scroll.offset().y;
+        if max - scrolled < px(400.) {
+            self.row_limit += PAGE;
+            cx.notify();
         }
     }
 
-    fn update_status(&mut self) {
-        let mut parts: Vec<String> = Vec::new();
-        match &self.games_status {
-            Some(t) => parts.push(t.clone()),
-            None => parts.push("searching sites\u{2026}".into()),
+    /// The site results to show, as (game index, version index). With a
+    /// region filter, the version is the best one for that region.
+    fn visible_games(&self) -> Vec<(usize, usize)> {
+        let mut out: Vec<(usize, usize)> = self
+            .games
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| self.platform.is_none_or(|p| g.platform == p))
+            .filter_map(|(i, g)| match self.region {
+                None => Some((i, 0)),
+                Some(r) => g
+                    .versions
+                    .iter()
+                    .position(|v| {
+                        let regions = &v.best().parsed.regions;
+                        regions.contains(&r) || regions.contains(&Region::World)
+                    })
+                    .map(|v| (i, v)),
+            })
+            .collect();
+        match self.site_sort {
+            SiteSort::Match => {}
+            SiteSort::Title => out.sort_by_key(|(i, _)| self.games[*i].title.to_lowercase()),
+            SiteSort::Platform => out.sort_by_key(|(i, _)| self.games[*i].platform.name()),
         }
-        if self.torrents_pending {
-            parts.push("searching torrents\u{2026}".into());
-        } else if let Some(t) = &self.torrents_status {
-            parts.push(t.clone());
+        out
+    }
+
+    /// The torrent results to show, as indexes.
+    fn visible_torrents(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .torrents
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| self.platform.is_none_or(|p| t.platform == p))
+            .filter(|(_, t)| self.show_packs || !t.pack)
+            .map(|(i, _)| i)
+            .collect();
+        let t = &self.torrents;
+        match self.torrent_sort {
+            TorrentSort::Match => {}
+            TorrentSort::Seeders => {
+                out.sort_by_key(|i| std::cmp::Reverse(t[*i].seeders.unwrap_or(0)))
+            }
+            TorrentSort::Largest => out.sort_by_key(|i| std::cmp::Reverse(t[*i].size.unwrap_or(0))),
+            TorrentSort::Smallest => out.sort_by_key(|i| t[*i].size.unwrap_or(u64::MAX)),
+            TorrentSort::Newest => {
+                out.sort_by_key(|i| std::cmp::Reverse(t[*i].published.clone().unwrap_or_default()))
+            }
         }
-        self.status = parts.join(" \u{b7} ").into();
+        out
+    }
+
+    /// The platforms in the results of the open tab, by name.
+    fn result_platforms(&self) -> Vec<Platform> {
+        let mut list: Vec<Platform> = match self.tab {
+            ResultsTab::Sites => self.games.iter().map(|g| g.platform).collect(),
+            ResultsTab::Torrents => self.torrents.iter().map(|t| t.platform).collect(),
+        };
+        list.sort_by_key(|p| p.name());
+        list.dedup();
+        list
+    }
+
+    /// The regions in the site results: the main regions first.
+    fn result_regions(&self) -> Vec<Region> {
+        let mut list: Vec<Region> = self
+            .games
+            .iter()
+            .flat_map(|g| g.versions.iter())
+            .flat_map(|v| v.best().parsed.regions.iter().copied())
+            .collect();
+        list.sort_by_key(|r| {
+            (
+                MAIN_REGIONS
+                    .iter()
+                    .position(|m| m == r)
+                    .unwrap_or(MAIN_REGIONS.len()),
+                r.label(),
+            )
+        });
+        list.dedup();
+        list
     }
 
     fn add_job(&self, title: String, state: JobState) -> (usize, Arc<AtomicBool>) {
@@ -257,11 +472,13 @@ impl MainView {
             .is_some_and(|s| s.lock().unwrap().running())
     }
 
-    fn download_game(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn download_game(&mut self, index: usize, version: usize, cx: &mut Context<Self>) {
         let Some(group) = self.games.get(index) else {
             return;
         };
-        let version = group.best().clone();
+        let Some(version) = group.versions.get(version).cloned() else {
+            return;
+        };
         if !version.can_download() {
             // A human check or a login: the user finishes it in the browser.
             cx.open_url(&version.best().page_url);
@@ -425,30 +642,13 @@ impl MainView {
         .detach();
     }
 
-    fn next_region(&mut self, cx: &mut Context<Self>) {
-        let current = self.settings.region_priority.first().copied();
-        let next = match current.and_then(|r| REGIONS.iter().position(|x| *x == r)) {
-            Some(i) => REGIONS[(i + 1) % REGIONS.len()],
-            None => REGIONS[0],
-        };
-        let mut order = vec![next];
-        order.extend(REGIONS.iter().copied().filter(|r| *r != next));
-        self.settings.region_priority = order;
-        self.save_settings();
-        // Search again so that the best versions follow the new region.
-        if !self.games.is_empty() {
-            self.search(cx);
-        }
-        cx.notify();
-    }
-
-    /// Open the "Torrent search" modal.
+    /// Open the "Torrent settings" modal.
     fn open_torrents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.weak_entity();
         let panel = cx.new(|cx| TorrentPanel::new(me, cx));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Torrent search")
+                .title("Torrent settings")
                 .w(px(580.))
                 .child(panel.clone())
         });
@@ -479,7 +679,6 @@ impl MainView {
             self.torrents.clear();
             self.torrents_pending = false;
             self.torrents_status = None;
-            self.update_status();
             if settings.prowlarr.managed {
                 cx.background_spawn(async move { managed::stop(&paths) })
                     .detach();
@@ -524,11 +723,10 @@ impl MainView {
                                 report.indexers_failed.len()
                             ),
                         };
-                        this.status = text.clone().into();
                         Ok(text)
                     }
                     Err(e) => {
-                        this.status = format!("Torrent search setup failed: {e:#}").into();
+                        this.notice = format!("Torrent search setup failed: {e:#}").into();
                         Err(format!("{e:#}"))
                     }
                 };
@@ -540,8 +738,14 @@ impl MainView {
         .detach();
     }
 
-    fn render_game(&self, index: usize, g: &GameGroup, cx: &mut Context<Self>) -> impl IntoElement {
-        let v = g.best();
+    fn render_game(
+        &self,
+        index: usize,
+        version: usize,
+        g: &GameGroup,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let v = &g.versions[version];
         let sources: Vec<&str> = g.sources().iter().map(|s| s.name()).collect();
         let others = g.versions.len().saturating_sub(1);
         let size = v
@@ -560,22 +764,34 @@ impl MainView {
                 String::new()
             }
         );
-        let button = if v.can_download() {
-            Button::new(("game", index))
-                .label("Download")
-                .small()
-                .primary()
-        } else {
-            Button::new(("game", index))
-                .label("Open page")
-                .small()
-                .outline()
-        };
+        // Download (when ROMFetcher can get the file) and the site's page.
+        let page = v.best().page_url.clone();
+        let buttons = h_flex()
+            .gap_2()
+            .flex_none()
+            .when(v.can_download(), |el| {
+                el.child(
+                    Button::new(("game", index))
+                        .label("Download")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.download_game(index, version, cx)
+                        })),
+                )
+            })
+            .child(
+                Button::new(("page", index))
+                    .label("Open page")
+                    .small()
+                    .outline()
+                    .on_click(move |_, _, cx| cx.open_url(&page)),
+            );
         row(
             g.title.clone(),
             g.platform.name().to_string(),
             detail,
-            button.on_click(cx.listener(move |this, _, _, cx| this.download_game(index, cx))),
+            buttons,
             cx,
         )
     }
@@ -586,11 +802,19 @@ impl MainView {
         t: &TorrentHit,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let count = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or("?".into());
+        let date = t
+            .published
+            .as_deref()
+            .and_then(|d| d.get(..10))
+            .map(|d| format!(" \u{b7} {d}"))
+            .unwrap_or_default();
         let detail = format!(
-            "{}{} \u{b7} {} seeders \u{b7} {}",
-            if t.pack { "Pack \u{b7} " } else { "" },
+            "{}{} \u{b7} {} seeders \u{b7} {} leechers \u{b7} {}{date}",
+            if t.pack { "Full set \u{b7} " } else { "" },
             t.size.map(human_size).unwrap_or("? MB".into()),
-            t.seeders.map(|s| s.to_string()).unwrap_or("?".into()),
+            count(t.seeders),
+            count(t.leechers),
             t.indexers.join(", ")
         );
         let label = match self.settings.torrent.action {
@@ -604,11 +828,25 @@ impl MainView {
             t.raw_title.clone(),
             t.platform.name().to_string(),
             detail,
-            Button::new(("torrent", index))
-                .label(label)
-                .small()
-                .outline()
-                .on_click(cx.listener(move |this, _, _, cx| this.get_torrent(index, cx))),
+            h_flex()
+                .gap_2()
+                .flex_none()
+                .child(
+                    Button::new(("torrent", index))
+                        .label(label)
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(move |this, _, _, cx| this.get_torrent(index, cx))),
+                )
+                .when_some(t.info_url.clone(), |el, url| {
+                    el.child(
+                        Button::new(("torrent-page", index))
+                            .label("Open page")
+                            .small()
+                            .outline()
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                }),
             cx,
         )
     }
@@ -697,7 +935,7 @@ fn row(
     title: String,
     platform: String,
     detail: String,
-    button: Button,
+    button: impl IntoElement,
     cx: &mut Context<MainView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -757,64 +995,329 @@ impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let dialog_layer = Root::render_dialog_layer(window, cx);
+        let muted = theme.muted_foreground;
+        let torrents_on = self.torrents_on();
+        // Every control in the toolbar and the filter row is the same small
+        // ghost button.
+        let bar_button =
+            |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
+        let note = |text: String| div().p_8().text_color(muted).child(text);
+
         let mut list = v_flex().flex_none();
-        // The status line shows the search while it runs.
-        let finished = self.search_id > 0 && !self.searching && !self.torrents_pending;
-        if finished && self.games.is_empty() && self.torrents.is_empty() {
-            list = list.child(
-                div()
-                    .p_8()
-                    .text_color(theme.muted_foreground)
-                    .child("No results."),
-            );
-        }
-        let games: Vec<AnyElement> = self
-            .games
-            .iter()
-            .enumerate()
-            .map(|(i, g)| self.render_game(i, g, cx).into_any_element())
-            .collect();
-        list = list.children(games);
-        if !self.torrents.is_empty() {
+        let mut shown = 0;
+        let mut total = 0;
+        // The progress or the errors of the open tab, above its results.
+        let tab_status: Option<String> = match self.tab {
+            ResultsTab::Sites if self.searching => Some("Searching ROM & ISO sites\u{2026}".into()),
+            ResultsTab::Sites => self.games_status.clone().filter(|t| !t.is_empty()),
+            ResultsTab::Torrents if self.torrents_pending => {
+                Some("Searching torrent sites\u{2026} This can take a minute.".into())
+            }
+            ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
+        };
+        if let Some(text) = tab_status {
             list = list.child(
                 div()
                     .px_4()
-                    .pt_4()
+                    .pt_3()
                     .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child("TORRENTS"),
+                    .text_sm()
+                    .text_color(muted)
+                    .child(text),
             );
-            let torrents: Vec<AnyElement> = self
-                .torrents
-                .iter()
-                .enumerate()
-                .map(|(i, t)| self.render_torrent(i, t, cx).into_any_element())
-                .collect();
-            list = list.children(torrents);
+        }
+        if self.search_id == 0 && self.tab == ResultsTab::Sites {
+            list = list.child(note("Type a game name and press Enter.".into()));
+        }
+        match self.tab {
+            ResultsTab::Sites => {
+                let visible = self.visible_games();
+                total = visible.len();
+                let sites_done = self.games_status.is_some();
+                if sites_done && visible.is_empty() {
+                    list = list.child(note(if self.games.is_empty() {
+                        "No results on the ROM & ISO sites.".into()
+                    } else {
+                        "No results with these filters.".into()
+                    }));
+                }
+                let rows: Vec<AnyElement> = visible
+                    .iter()
+                    .take(self.row_limit)
+                    .map(|(i, v)| {
+                        self.render_game(*i, *v, &self.games[*i], cx)
+                            .into_any_element()
+                    })
+                    .collect();
+                shown = rows.len();
+                list = list.children(rows);
+            }
+            ResultsTab::Torrents if !torrents_on => {
+                list = list.child(
+                    v_flex()
+                        .p_8()
+                        .gap_3()
+                        .items_start()
+                        .child(div().text_color(muted).child("Torrent search is off."))
+                        .child(
+                            Button::new("torrents-setup")
+                                .label("Torrent settings")
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_torrents(window, cx)
+                                })),
+                        ),
+                );
+            }
+            ResultsTab::Torrents if !self.torrents_searched => {
+                list = list.child(if self.search_id == 0 {
+                    note("Search for a game first.".into()).into_any_element()
+                } else {
+                    v_flex()
+                        .p_8()
+                        .gap_3()
+                        .items_start()
+                        .child(div().text_color(muted).child(
+                            "Torrent sites are not searched automatically. A search can take a minute.",
+                        ))
+                        .child(
+                            Button::new("search-torrents")
+                                .label(format!(
+                                    "Search torrent sites for \u{201c}{}\u{201d}",
+                                    self.last_query
+                                ))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| this.search_torrents(cx))),
+                        )
+                        .into_any_element()
+                });
+            }
+            ResultsTab::Torrents => {
+                let visible = self.visible_torrents();
+                total = visible.len();
+                let done = self.search_id > 0 && !self.torrents_pending;
+                if done && visible.is_empty() {
+                    list = list.child(note(if self.torrents.is_empty() {
+                        "No torrents.".into()
+                    } else {
+                        "No torrents with these filters.".into()
+                    }));
+                }
+                let rows: Vec<AnyElement> = visible
+                    .iter()
+                    .take(self.row_limit)
+                    .map(|i| {
+                        self.render_torrent(*i, &self.torrents[*i], cx)
+                            .into_any_element()
+                    })
+                    .collect();
+                shown = rows.len();
+                list = list.children(rows);
+            }
+        }
+        if total > shown {
+            list = list.child(
+                div().px_4().py_3().child(
+                    Button::new("more")
+                        .label(format!("Show more ({} more)", total - shown))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.row_limit += PAGE;
+                            cx.notify();
+                        })),
+                ),
+            );
         }
 
-        let region = self
-            .settings
-            .region_priority
-            .first()
-            .map(|r| r.label())
-            .unwrap_or("Any");
-        // Every control in the bottom bar is the same small ghost button.
-        let bar_button =
-            |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
-        let torrent_label = if self.setup_running() {
-            "Torrents: setting up\u{2026}"
-        } else if self.settings.prowlarr.configured()
-            && self.settings.source_enabled(SourceId::Prowlarr)
-        {
-            "Torrents: on"
+        // The tabs, with the number of results in each.
+        let sites_label = if self.searching {
+            "ROM & ISO Sites \u{2026}".to_string()
+        } else if self.search_id == 0 {
+            "ROM & ISO Sites".to_string()
         } else {
-            "Torrents: off"
+            format!("ROM & ISO Sites ({})", self.games.len())
         };
-        let torrent_control = bar_button("torrents", torrent_label.into())
-            .on_click(cx.listener(|this, _, window, cx| this.open_torrents(window, cx)));
+        let torrents_label = if !torrents_on {
+            "Torrents (off)".to_string()
+        } else if self.torrents_pending {
+            "Torrents \u{2026}".to_string()
+        } else if !self.torrents_searched {
+            "Torrents".to_string()
+        } else {
+            format!("Torrents ({})", self.torrents.len())
+        };
+        let tabs = TabBar::new("tabs")
+            .underline()
+            .small()
+            .selected_index(match self.tab {
+                ResultsTab::Sites => 0,
+                ResultsTab::Torrents => 1,
+            })
+            .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                this.tab = if *ix == 0 {
+                    ResultsTab::Sites
+                } else {
+                    ResultsTab::Torrents
+                };
+                this.platform = None;
+                this.reset_rows();
+                cx.notify();
+            }))
+            .child(Tab::new().label(sites_label))
+            .child(Tab::new().label(torrents_label));
+
+        // Filters and sort for the open tab.
+        let me = cx.entity();
+        let platforms = self.result_platforms();
+        let platform_label = self.platform.map(|p| p.name()).unwrap_or("All");
+        let current_platform = self.platform;
+        let platform_menu = {
+            let me = me.clone();
+            bar_button("platform-filter", format!("Platform: {platform_label}")).dropdown_menu(
+                move |menu, window, _| {
+                    let all = PopupMenuItem::new("All platforms")
+                        .checked(current_platform.is_none())
+                        .on_click(window.listener_for(&me, |this, _, _, cx| {
+                            this.platform = None;
+                            this.reset_rows();
+                            cx.notify();
+                        }));
+                    platforms.iter().fold(
+                        menu.scrollable(true).max_h(px(420.)).item(all),
+                        |menu, p| {
+                            let p = *p;
+                            menu.item(
+                                PopupMenuItem::new(p.name())
+                                    .checked(current_platform == Some(p))
+                                    .on_click(window.listener_for(&me, move |this, _, _, cx| {
+                                        this.platform = Some(p);
+                                        this.reset_rows();
+                                        cx.notify();
+                                    })),
+                            )
+                        },
+                    )
+                },
+            )
+        };
+        let mut filters = h_flex().gap_1().child(platform_menu);
+        match self.tab {
+            ResultsTab::Sites => {
+                let regions = self.result_regions();
+                let current = self.region;
+                let label = current.map(|r| r.label()).unwrap_or("All");
+                let me_r = me.clone();
+                filters = filters.child(
+                    bar_button("region-filter", format!("Region: {label}")).dropdown_menu(
+                        move |menu, window, _| {
+                            let all = PopupMenuItem::new("All regions")
+                                .checked(current.is_none())
+                                .on_click(window.listener_for(&me_r, |this, _, _, cx| {
+                                    this.region = None;
+                                    this.reset_rows();
+                                    cx.notify();
+                                }));
+                            regions.iter().fold(
+                                menu.scrollable(true).max_h(px(420.)).item(all),
+                                |menu, r| {
+                                    let r = *r;
+                                    menu.item(
+                                        PopupMenuItem::new(r.label())
+                                            .checked(current == Some(r))
+                                            .on_click(window.listener_for(
+                                                &me_r,
+                                                move |this, _, _, cx| {
+                                                    this.region = Some(r);
+                                                    this.reset_rows();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                },
+                            )
+                        },
+                    ),
+                );
+                let current = self.site_sort;
+                let me_s = me.clone();
+                filters = filters.child(
+                    bar_button("site-sort", format!("Sort: {}", current.label())).dropdown_menu(
+                        move |menu, window, _| {
+                            SiteSort::ALL.iter().fold(menu, |menu, s| {
+                                let s = *s;
+                                menu.item(
+                                    PopupMenuItem::new(s.label())
+                                        .checked(current == s)
+                                        .on_click(window.listener_for(
+                                            &me_s,
+                                            move |this, _, _, cx| {
+                                                this.site_sort = s;
+                                                this.reset_rows();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            })
+                        },
+                    ),
+                );
+            }
+            ResultsTab::Torrents => {
+                let packs = self.show_packs;
+                filters = filters.child(
+                    bar_button(
+                        "packs-filter",
+                        if packs {
+                            "Full sets: shown"
+                        } else {
+                            "Full sets: hidden"
+                        }
+                        .into(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_packs = !this.show_packs;
+                        this.reset_rows();
+                        cx.notify();
+                    })),
+                );
+                let current = self.torrent_sort;
+                let me_s = me.clone();
+                filters = filters.child(
+                    bar_button("torrent-sort", format!("Sort: {}", current.label())).dropdown_menu(
+                        move |menu, window, _| {
+                            TorrentSort::ALL.iter().fold(menu, |menu, s| {
+                                let s = *s;
+                                menu.item(
+                                    PopupMenuItem::new(s.label())
+                                        .checked(current == s)
+                                        .on_click(window.listener_for(
+                                            &me_s,
+                                            move |this, _, _, cx| {
+                                                this.torrent_sort = s;
+                                                this.reset_rows();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                            })
+                        },
+                    ),
+                );
+            }
+        }
+
+        let torrent_settings = bar_button(
+            "torrent-settings",
+            if self.setup_running() {
+                "Torrent settings (setting up\u{2026})".into()
+            } else {
+                "Torrent settings".into()
+            },
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.open_torrents(window, cx)));
         let dir = self.settings.download_dir.clone();
 
         v_flex()
@@ -823,43 +1326,12 @@ impl Render for MainView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
-                h_flex()
-                    .gap_2()
-                    .p_4()
-                    .child(div().flex_1().child(Input::new(&self.input)))
-                    .child(
-                        Button::new("search")
-                            .label("Search")
-                            .primary()
-                            .loading(self.searching)
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .pb_2()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(self.status.clone()),
-            )
-            .child(div().border_t_1().border_color(theme.border))
-            .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("results")
-                        .size_full()
-                        .overflow_y_scrollbar()
-                        .child(list),
-                ),
-            )
-            .children(self.render_jobs(cx))
-            .child(
+                // The toolbar: download folder and torrent settings.
                 h_flex()
                     .gap_3()
                     .px_4()
-                    .py_2()
-                    .border_t_1()
+                    .py_1p5()
+                    .border_b_1()
                     .border_color(theme.border)
                     .text_sm()
                     .child(
@@ -867,9 +1339,9 @@ impl Render for MainView {
                             .flex_1()
                             .min_w_0()
                             .gap_1p5()
-                            .text_color(theme.muted_foreground)
+                            .text_color(muted)
                             .child(div().min_w_0().truncate().child(format!(
-                                "Downloads folder: {}",
+                                "Downloads location: {}",
                                 self.settings.download_dir.display()
                             )))
                             .child(
@@ -886,12 +1358,62 @@ impl Render for MainView {
                                     }),
                             ),
                     )
-                    .child(
-                        bar_button("region", format!("Region: {region}"))
-                            .on_click(cx.listener(|this, _, _, cx| this.next_region(cx))),
-                    )
-                    .child(torrent_control),
+                    .when(!self.notice.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .max_w(px(320.))
+                                .truncate()
+                                .text_color(muted)
+                                .child(self.notice.clone()),
+                        )
+                    })
+                    .child(torrent_settings),
             )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .px_4()
+                    .pt_4()
+                    .pb_2()
+                    .child(div().flex_1().child(Input::new(&self.input)))
+                    .child(
+                        Button::new("search")
+                            .label("Search")
+                            .primary()
+                            .loading(self.searching)
+                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .px_4()
+                    .gap_2()
+                    .items_end()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().child(tabs))
+                    .child(div().pb_1().child(filters)),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(
+                            div()
+                                .id("results")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.results_scroll)
+                                .on_scroll_wheel(
+                                    cx.listener(|this, _, _, cx| this.load_more_if_near_end(cx)),
+                                )
+                                .child(list),
+                        )
+                        .vertical_scrollbar(&self.results_scroll),
+                ),
+            )
+            .children(self.render_jobs(cx))
             .children(dialog_layer)
     }
 }
