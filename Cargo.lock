@@ -6766,9 +6766,10 @@ dependencies = [
 
 [[package]]
 name = "romfetcher"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-component-assets",
@@ -6778,7 +6779,7 @@ dependencies = [
 
 [[package]]
 name = "romfetcher-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "romfetcher-core",
@@ -6788,7 +6789,7 @@ dependencies = [
 
 [[package]]
 name = "romfetcher-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "crc32fast",

@@ -8,6 +8,24 @@ Use the window (`romfetcher`), a terminal (`romfetcher-cli`) or an AI agent (MCP
 
 Private project. Download only games that you have the right to use.
 
+## Install
+
+Download the file for your system from the newest release on the Releases page.
+
+- **Windows x64:** `ROMFetcher-<version>-windows-x64.zip`. Extract the folder, then open
+  `romfetcher.exe`. Windows SmartScreen can show "Windows protected your PC", because the app is not
+  signed. Click "More info", then "Run anyway".
+- **Linux x64, one file:** `ROMFetcher-<version>-linux-x64.AppImage`. Make it executable
+  (`chmod +x ROMFetcher-*.AppImage`), then open it.
+- **Linux x64, installed:** `ROMFetcher-<version>-linux-x64.tar.gz`. Extract it, then run
+  `./install.sh`. The script puts ROMFetcher in `~/.local/bin` and in the application menu.
+
+The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and later) and a
+graphics driver with Vulkan. Check the files against `SHA256SUMS.txt` from the same release.
+
+At the first start, ROMFetcher sets up torrent search in the background (about 500 MB, see "Torrent
+search"). A macOS build is not available yet.
+
 ## Sources
 
 | Source | Search | Download | Notes |
@@ -144,3 +162,8 @@ claude mcp add romfetcher -- /path/to/romfetcher-cli mcp
 cargo test -p romfetcher-core -p romfetcher-cli
 cargo build --release -p romfetcher -p romfetcher-cli
 ```
+
+To make a release, set the version in the `Cargo.toml` files, add a section to `CHANGELOG.md`, then
+push a tag such as `v0.0.1`. The `Release` workflow builds Windows x64 and Linux x64, runs the
+packages on clean machines (the window, a search, and the Prowlarr and FlareSolverr setup), and then
+publishes the release. Run the workflow by hand to build and test without a release.

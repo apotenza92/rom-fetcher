@@ -883,6 +883,7 @@ impl MainView {
         // Vimm's Lair downloads need FlareSolverr, which the setup installs.
         let vimm_waits = !v.can_download()
             && self.setup_running()
+            && managed::flaresolverr_supported()
             && v.parts
                 .iter()
                 .flat_map(|p| &p.mirrors)
@@ -1597,6 +1598,8 @@ fn main() {
                 title: Some("ROMFetcher".into()),
                 ..Default::default()
             }),
+            // Linux desktops match the window to romfetcher.desktop.
+            app_id: Some("romfetcher".into()),
             ..Default::default()
         };
         cx.spawn(async move |cx| {

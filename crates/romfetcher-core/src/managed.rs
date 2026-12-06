@@ -499,6 +499,11 @@ fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
     let mut cmd = Command::new(&exe);
     cmd.arg("-nobrowser")
         .arg(format!("-data={}", native(&l.data)));
+    // Prowlarr (.NET) stops at start when the ICU library is missing, which
+    // is the case on some small Linux systems. Invariant mode needs no ICU.
+    if cfg!(target_os = "linux") && !has_icu() {
+        cmd.env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1");
+    }
     let pid = spawn_detached(cmd, &l.root.join("prowlarr.log"))?;
     STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
     std::fs::write(l.root.join("prowlarr.pid"), pid.to_string())?;
@@ -581,11 +586,43 @@ fn wait_ready(client: &Prowlarr, limit: Duration) -> anyhow::Result<String> {
     }
 }
 
+/// True when the ICU library is in a usual library folder.
+fn has_icu() -> bool {
+    [
+        "/usr/lib",
+        "/usr/lib64",
+        "/lib",
+        "/lib64",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/local/lib",
+    ]
+    .iter()
+    .filter_map(|dir| std::fs::read_dir(dir).ok())
+    .flatten()
+    .flatten()
+    .any(|e| e.file_name().to_string_lossy().starts_with("libicuuc.so"))
+}
+
+/// The FlareSolverr release file for this system. FlareSolverr has
+/// programs for Windows and Linux x64 only.
+fn flaresolverr_asset() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some("windows_x64.zip"),
+        ("linux", "x86_64") => Some("linux_x64.tar.gz"),
+        _ => None,
+    }
+}
+
+/// True when FlareSolverr has a program for this system.
+pub fn flaresolverr_supported() -> bool {
+    flaresolverr_asset().is_some()
+}
+
 fn install_flaresolverr(l: &Layout, on: &(dyn Fn(SetupEvent) + Sync)) -> String {
-    let suffix = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => "windows_x64.zip",
-        ("linux", "x86_64") => "linux_x64.tar.gz",
-        _ => {
+    let suffix = match flaresolverr_asset() {
+        Some(s) => s,
+        None => {
             return "not available for this system: sites behind Cloudflare checks are left out"
                 .into();
         }

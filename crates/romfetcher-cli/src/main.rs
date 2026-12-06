@@ -101,6 +101,10 @@ fn parse_args() -> anyhow::Result<Args> {
             "--save" => args.action = Some(romfetcher_core::settings::TorrentAction::File),
             "--no-flaresolverr" => args.flaresolverr = false,
             "--list" => args.list = true,
+            "-V" | "--version" => {
+                println!("romfetcher-cli {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);

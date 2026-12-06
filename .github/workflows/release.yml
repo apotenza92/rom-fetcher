@@ -1,5 +1,6 @@
-# Build the ROMFetcher window and romfetcher-cli for each system, and publish
-# a GitHub release when a tag such as v0.1.0 is pushed.
+# Build ROMFetcher for Windows x64 and Linux x64, test the packages on clean
+# machines, and publish a GitHub release when a tag such as v0.0.1 is pushed.
+# A run by hand (workflow_dispatch) builds and tests, but does not publish.
 name: Release
 
 on:
@@ -10,6 +11,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   build:
     strategy:
@@ -18,26 +22,39 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            asset: ROMFetcher-windows-x64.zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset: ROMFetcher-macos-arm64.tar.gz
-          - os: macos-13
-            target: x86_64-apple-darwin
-            asset: ROMFetcher-macos-x64.tar.gz
-          - os: ubuntu-latest
+          # The oldest supported Ubuntu: its older glibc lets the programs
+          # run on more Linux systems.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            asset: ROMFetcher-linux-x64.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: rustup target add ${{ matrix.target }}
-      - name: Install GPUI build packages (Linux)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Linux build packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends             build-essential clang libdbus-1-dev libfontconfig-dev libvulkan-dev             libx11-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev             libxkbcommon-x11-dev pkg-config
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential clang libdbus-1-dev libfontconfig-dev libvulkan-dev \
+            libx11-dev libxcb1-dev libxcb-xkb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libwayland-dev pkg-config
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+            target/${{ matrix.target }}/release/.fingerprint
+          key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-${{ matrix.target }}-
       - name: Test
         run: cargo test --locked -p romfetcher-core -p romfetcher-cli
       - name: Build
@@ -46,32 +63,151 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/romfetcher.exe dist/
-          Copy-Item target/${{ matrix.target }}/release/romfetcher-cli.exe dist/
-          Copy-Item README.md dist/
-          Compress-Archive -Path dist/* -DestinationPath ${{ matrix.asset }}
-      - name: Package (macOS and Linux)
-        if: runner.os != 'Windows'
+          $version = (Get-Item target/${{ matrix.target }}/release/romfetcher.exe).VersionInfo.ProductVersion
+          New-Item -ItemType Directory -Force dist/ROMFetcher, out | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/romfetcher.exe, target/${{ matrix.target }}/release/romfetcher-cli.exe, README.md dist/ROMFetcher/
+          Compress-Archive -Path dist/ROMFetcher -DestinationPath "out/ROMFetcher-$version-windows-x64.zip"
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/romfetcher target/${{ matrix.target }}/release/romfetcher-cli README.md dist/
-          tar -czf ${{ matrix.asset }} -C dist .
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          version="$(cargo pkgid -p romfetcher | sed 's/.*[#@]//')"
+          bin=target/${{ matrix.target }}/release
+          mkdir -p out
+
+          # A folder with an install script.
+          dir="ROMFetcher-$version-linux-x64"
+          mkdir -p "dist/$dir"
+          cp "$bin/romfetcher" "$bin/romfetcher-cli" README.md packaging/linux/romfetcher.desktop packaging/linux/install.sh "dist/$dir/"
+          cp assets/icon-256.png "dist/$dir/romfetcher.png"
+          chmod 755 "dist/$dir/romfetcher" "dist/$dir/romfetcher-cli" "dist/$dir/install.sh"
+          tar -czf "out/$dir.tar.gz" -C dist "$dir"
+
+          # An AppImage: one file that runs on its own.
+          app=dist/AppDir
+          mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/256x256/apps"
+          cp "$bin/romfetcher" "$bin/romfetcher-cli" "$app/usr/bin/"
+          cp packaging/linux/romfetcher.desktop "$app/romfetcher.desktop"
+          cp packaging/linux/romfetcher.desktop "$app/usr/share/applications/"
+          cp assets/icon-256.png "$app/romfetcher.png"
+          cp assets/icon-256.png "$app/usr/share/icons/hicolor/256x256/apps/romfetcher.png"
+          install -m 755 packaging/linux/AppRun "$app/AppRun"
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream "$app" "out/ROMFetcher-$version-linux-x64.AppImage"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: package-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  # Run the packages on clean machines: the window opens, a search works, and
+  # the Prowlarr and FlareSolverr setup starts both programs.
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    env:
+      ROMFETCHER_HOME: ${{ github.workspace }}/rf-home
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: package-${{ matrix.target }}
+          path: pkg
+      - name: Unpack (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive -Path (Get-Item pkg/*.zip) -DestinationPath app
+          Get-ChildItem -Recurse app | Select-Object FullName
+      - name: Unpack (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends xvfb mesa-vulkan-drivers libvulkan1 imagemagick x11-apps libfuse2t64
+          chmod +x pkg/*.AppImage
+          mkdir app && tar -xzf pkg/*.tar.gz -C app
+      - name: The window opens (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item app/ROMFetcher/romfetcher.exe
+          $env:ROMFETCHER_HOME = "$PWD/rf-window-home"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD/window-windows.png")
+          if ($p.HasExited) { throw "the window closed with exit code $($p.ExitCode)" }
+          Stop-Process -Id $p.Id
+          # The first start sets up torrent search: stop what it started.
+          Get-Process Prowlarr*, flaresolverr*, chrome* -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: The window opens (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          Xvfb :99 -screen 0 1280x800x24 &
+          export DISPLAY=:99
+          sleep 2
+          ROMFETCHER_HOME="$PWD/rf-window-home" ./pkg/*.AppImage > appimage.log 2>&1 &
+          pid=$!
+          sleep 15
+          import -window root window-linux.png
+          if ! kill -0 "$pid" 2>/dev/null; then cat appimage.log; echo "the window closed"; exit 1; fi
+          kill "$pid"
+          # The first start sets up torrent search: stop what it started.
+          pkill -f Prowlarr || true
+          pkill -f flaresolverr || true
+          cat appimage.log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: screenshot-${{ matrix.target }}
+          path: window-*.png
+          if-no-files-found: ignore
+      - name: Search and torrent setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          cli="$(find app -name 'romfetcher-cli*' -type f | head -1)"
+          chmod +x "$cli" || true
+          "$cli" --version
+          "$cli" search "super mario world"
+          "$cli" prowlarr setup
+          "$cli" prowlarr status
+          "$cli" prowlarr stop
 
   release:
-    needs: build
+    needs: verify
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: package-*
           path: assets
           merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" assets/* --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum * > SHA256SUMS.txt
+          cd ..
+          version="${GITHUB_REF_NAME#v}"
+          notes="$(awk -v v="$version" '$0 ~ "^## " v {on=1; next} /^## / {on=0} on' CHANGELOG.md)"
+          gh release create "$GITHUB_REF_NAME" assets/* --repo "$GITHUB_REPOSITORY" \
+            --title "ROMFetcher $version" --notes "$notes"

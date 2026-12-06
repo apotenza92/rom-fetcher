@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ROMFetcher
+Comment=Search ROM sites and torrents and download games
+Exec=romfetcher
+Icon=romfetcher
+Categories=Game;Utility;
+Terminal=false
+StartupWMClass=romfetcher
