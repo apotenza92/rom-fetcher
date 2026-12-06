@@ -14,6 +14,9 @@ The first release, for Windows x64, Linux x64 and macOS (Apple silicon and Intel
 - When a site answers "429 Too Many Requests", all downloads from that site wait for the time that
   the site asks, and then try again. A connection that stops tries again 3 times. The queue
   continues after a restart.
+- A download that stops or is paused continues from where it stopped (an HTTP Range request), and
+  a multi-disc game does not download its saved discs again. A cancel deletes the partial file.
+- `romfetcher-cli download` and the MCP server use the same retry rules as the queue.
 - Vimm's Lair downloads work: FlareSolverr passes the site's human check in the background.
 - Torrent search sets itself up at the first start. ROMFetcher installs and runs its own Prowlarr and
   FlareSolverr, adds the public sites with console and PC games, and checks the sites each day.

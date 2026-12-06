@@ -79,8 +79,11 @@ The window has a search box and three tabs:
 The queue gives each site its own limit: Vimm's Lair and Planet Emulation allow one download at a
 time. When a site answers "429 Too Many Requests", all downloads from that site wait for the time that
 the site asks (the `Retry-After` header), then try again. A connection that stops tries again 3 times,
-with a longer wait each time. The queue is in `queue.json` in the data folder, so it continues after a
-restart. The strip below the results shows the downloads that run now.
+with a longer wait each time. A new try, or **Resume** after **Pause**, continues the partial file
+(an HTTP Range request) when the site supports it, and a multi-disc game skips the discs that are
+already saved. **Cancel** deletes the partial file. The queue is in `queue.json` in the data folder,
+so it continues after a restart. `romfetcher-cli download` and the MCP server use the same retry
+rules. The strip below the results shows the downloads that run now.
 
 ## Torrent search
 

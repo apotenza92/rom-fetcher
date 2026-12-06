@@ -7,11 +7,10 @@ mod mcp;
 mod torrent_cmd;
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, bail};
 use romfetcher_core::api::{self, find_version, game_view};
-use romfetcher_core::download::{VersionOutcome, download_version};
+use romfetcher_core::download::{VersionOutcome, download_version_retrying};
 use romfetcher_core::{AppPaths, Engine, Settings, managed};
 
 const USAGE: &str = "\
@@ -338,13 +337,12 @@ fn run() -> anyhow::Result<()> {
                     version.label()
                 );
             }
-            let cancel = AtomicBool::new(false);
             let mut last = 0u64;
-            let outcome = download_version(
+            let json = args.json;
+            let outcome = download_version_retrying(
                 version,
                 &settings,
                 args.dir.as_deref(),
-                &cancel,
                 &mut |part, done, total| {
                     if !args.json && (done >= last + 2_000_000 || Some(done) == total) {
                         last = done;
@@ -355,6 +353,15 @@ fn run() -> anyhow::Result<()> {
                             total
                                 .map(|t| format!("{:.1}", t as f64 / 1e6))
                                 .unwrap_or("?".into())
+                        );
+                    }
+                },
+                &mut |wait, reason| {
+                    if !json {
+                        eprintln!(
+                            "
+{reason}. Next try in {} s.",
+                            wait.as_secs()
                         );
                     }
                 },

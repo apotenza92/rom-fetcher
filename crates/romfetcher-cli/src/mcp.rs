@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::AtomicBool;
 
 use romfetcher_core::api::{self, find_version, game_view};
-use romfetcher_core::download::{VersionOutcome, download_version};
+use romfetcher_core::download::{VersionOutcome, download_version_retrying};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::torrent;
@@ -293,13 +293,13 @@ impl Server {
             .get("directory")
             .and_then(Value::as_str)
             .map(std::path::PathBuf::from);
-        let cancel = AtomicBool::new(false);
-        match download_version(
+        // Stdout carries the MCP messages, so waits go to stderr.
+        match download_version_retrying(
             &version,
             &self.settings,
             dir.as_deref(),
-            &cancel,
             &mut |_, _, _| {},
+            &mut |wait, reason| eprintln!("{reason}. Next try in {} s.", wait.as_secs()),
         )? {
             VersionOutcome::Saved(files) => Ok(json!({
                 "title": version.best().parsed.display_title,

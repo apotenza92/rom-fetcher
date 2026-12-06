@@ -12,13 +12,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::download::{Interrupted, VersionOutcome, download_version};
+use crate::download::{
+    Control, Interrupted, SavedFile, VersionOutcome, discard_partials, download_parts,
+};
 use crate::engine::Engine;
 use crate::group::Version;
 use crate::http::StatusError;
@@ -188,8 +190,11 @@ struct Item {
     state: State,
     /// Tries that started, for the current run of tries.
     attempts: u32,
+    /// The discs that an earlier try saved. A new try skips them.
+    #[serde(default)]
+    saved: Vec<SavedFile>,
     #[serde(skip)]
-    cancel: Arc<AtomicBool>,
+    control: Arc<Control>,
     #[serde(skip)]
     stop_as: Option<StopAs>,
 }
@@ -281,7 +286,7 @@ impl Queue {
             .unwrap_or_default();
         let mut items = saved.items;
         for item in &mut items {
-            item.cancel = Arc::new(AtomicBool::new(false));
+            item.control = Arc::default();
             // A download that ran when the program stopped starts again.
             if matches!(item.state, State::Running { .. }) {
                 item.state = State::Queued;
@@ -338,7 +343,8 @@ impl Queue {
             task,
             state: State::Queued,
             attempts: 0,
-            cancel: Arc::new(AtomicBool::new(false)),
+            saved: Vec::new(),
+            control: Arc::default(),
             stop_as: None,
         });
         self.changed(&mut g);
@@ -405,10 +411,23 @@ impl Queue {
         };
         let item = &mut g.items[pos];
         if matches!(item.state, State::Running { .. }) {
-            // The worker sets the final state when the download stops.
+            // The worker sets the final state when the download stops. A
+            // pause keeps the partial file for the next try.
             item.stop_as = Some(how);
-            item.cancel.store(true, Ordering::Relaxed);
-        } else if how == StopAs::Remove {
+            item.control
+                .keep_partial
+                .store(how == StopAs::Pause, Ordering::Relaxed);
+            item.control.cancel.store(true, Ordering::Relaxed);
+            self.changed(&mut g);
+            return;
+        }
+        let cancels = how != StopAs::Pause
+            && (item.state.active() || matches!(item.state, State::Paused | State::Failed { .. }));
+        if cancels {
+            // A cancelled download starts from the beginning next time.
+            self.discard(item);
+        }
+        if how == StopAs::Remove {
             g.items.remove(pos);
         } else if item.state.active() {
             item.state = match how {
@@ -419,6 +438,15 @@ impl Queue {
             item.state = State::Cancelled;
         }
         self.changed(&mut g);
+    }
+
+    /// Delete the partial files and forget the saved discs of an item.
+    fn discard(&self, item: &mut Item) {
+        if let Task::Version(version) = &item.task {
+            let settings = Settings::load(&self.shared.paths.settings_file).unwrap_or_default();
+            discard_partials(version, &settings, None);
+        }
+        item.saved.clear();
     }
 
     /// Put a paused, failed or cancelled download back in the queue. A
@@ -472,7 +500,8 @@ impl Queue {
         for item in &mut g.items {
             if matches!(item.state, State::Running { .. }) {
                 item.stop_as = Some(StopAs::Pause);
-                item.cancel.store(true, Ordering::Relaxed);
+                item.control.keep_partial.store(true, Ordering::Relaxed);
+                item.control.cancel.store(true, Ordering::Relaxed);
             }
         }
         self.changed(&mut g);
@@ -581,25 +610,30 @@ impl Queue {
             *per_lane.entry(lane).or_default() += 1;
             let item = &mut g.items[pos];
             item.attempts += 1;
-            item.cancel = Arc::new(AtomicBool::new(false));
+            item.control = Arc::default();
             item.stop_as = None;
             item.state = State::Running {
                 step: item.task.first_step(),
                 done: 0,
                 total: None,
             };
-            let (id, task, cancel) = (item.id, item.task.clone(), item.cancel.clone());
+            let (id, task, control, first) = (
+                item.id,
+                item.task.clone(),
+                item.control.clone(),
+                item.saved.len(),
+            );
             g.generation += 1;
             g.save_needed = true;
             let queue = self.clone();
             std::thread::Builder::new()
                 .name(format!("download-{id}"))
-                .spawn(move || queue.work(id, task, cancel))
+                .spawn(move || queue.work(id, task, control, first))
                 .expect("could not start a download thread");
         }
     }
 
-    fn work(self, id: u64, task: Task, cancel: Arc<AtomicBool>) {
+    fn work(self, id: u64, task: Task, control: Arc<Control>, first: usize) {
         let progress_queue = self.clone();
         let mut progress = move |done: u64, total: Option<u64>| {
             let mut g = progress_queue.lock();
@@ -614,12 +648,22 @@ impl Queue {
                 g.generation += 1;
             }
         };
+        let saved_queue = self.clone();
+        let mut on_saved = move |file: SavedFile| {
+            let mut g = saved_queue.lock();
+            if let Some(item) = g.items.iter_mut().find(|i| i.id == id) {
+                item.saved.push(file);
+            }
+            g.save_needed = true;
+        };
         let result = run(
             &self.shared.paths,
             &self.shared.engine,
             &task,
-            &cancel,
+            &control,
+            first,
             &mut progress,
+            &mut on_saved,
         );
 
         let mut g = self.lock();
@@ -637,33 +681,50 @@ impl Queue {
         let attempts = g.items[pos].attempts;
         let state = match (result, stop) {
             (_, Some(StopAs::Pause)) => State::Paused,
-            (_, Some(StopAs::Cancel)) => State::Cancelled,
-            (Ok(Some(done)), _) => State::Done {
-                message: done.message,
-                path: done.path,
-            },
-            (Ok(None), _) => State::Cancelled,
-            (Err(e), _) => match classify(&e) {
-                Retry::Wait(after) if attempts < RATE_LIMIT_TRIES => {
-                    // The whole site waits, not only this download.
-                    let wait = after
-                        .unwrap_or(Duration::from_secs(60 << (attempts - 1).min(4)))
-                        .clamp(Duration::from_secs(5), Duration::from_secs(30 * 60));
-                    let until = now + wait.as_secs();
-                    g.cooldowns.insert(lane, until);
-                    State::Waiting {
-                        until,
-                        reason: format!("{} asked to slow down (too many requests)", lane.name()),
+            (_, Some(StopAs::Cancel)) | (Ok(None), _) => {
+                let item = &mut g.items[pos];
+                self.discard(item);
+                State::Cancelled
+            }
+            (Ok(Some(done)), _) => {
+                // A game with discs from several tries: report all of them.
+                let saved = &g.items[pos].saved;
+                if saved.is_empty() {
+                    State::Done {
+                        message: done.message,
+                        path: done.path,
+                    }
+                } else {
+                    State::Done {
+                        message: done_message(saved),
+                        path: saved.first().map(|f| f.path.clone()),
                     }
                 }
-                Retry::Soon if attempts < NETWORK_TRIES => State::Waiting {
-                    until: now + 15 * 3u64.pow(attempts - 1),
-                    reason: first_line(&e),
-                },
-                _ => State::Failed {
-                    error: format!("{e:#}"),
-                },
-            },
+            }
+            (Err(e), _) => {
+                let retry = classify(&e);
+                match (retry_delay(&retry, attempts), retry) {
+                    (Some(wait), Retry::Wait(_)) => {
+                        // The whole site waits, not only this download.
+                        let until = now + wait.as_secs();
+                        g.cooldowns.insert(lane, until);
+                        State::Waiting {
+                            until,
+                            reason: format!(
+                                "{} asked to slow down (too many requests)",
+                                lane.name()
+                            ),
+                        }
+                    }
+                    (Some(wait), _) => State::Waiting {
+                        until: now + wait.as_secs(),
+                        reason: first_line(&e),
+                    },
+                    (None, _) => State::Failed {
+                        error: format!("{e:#}"),
+                    },
+                }
+            }
         };
         g.items[pos].state = state;
         trim_history(&mut g.items);
@@ -677,27 +738,57 @@ pub struct Finished {
     pub path: Option<PathBuf>,
 }
 
-/// Run one task. `Ok(None)` when it was cancelled.
+/// "Saved", or "Saved, checksum correct" when every file had a correct checksum.
+fn done_message(files: &[SavedFile]) -> String {
+    if !files.is_empty() && files.iter().all(|f| f.verified) {
+        "Saved, checksum correct".into()
+    } else {
+        "Saved".into()
+    }
+}
+
+/// The wait before the next try, or `None` when no new try can help.
+/// `tries` counts the tries so far, the first included.
+pub fn retry_delay(retry: &Retry, tries: u32) -> Option<Duration> {
+    match retry {
+        Retry::Wait(after) if tries < RATE_LIMIT_TRIES => Some(
+            after
+                .unwrap_or(Duration::from_secs(60 << (tries.max(1) - 1).min(4)))
+                .clamp(Duration::from_secs(5), Duration::from_secs(30 * 60)),
+        ),
+        Retry::Soon if tries < NETWORK_TRIES => {
+            Some(Duration::from_secs(15 * 3u64.pow(tries.max(1) - 1)))
+        }
+        _ => None,
+    }
+}
+
+/// Run one task. `Ok(None)` when it was cancelled. A version starts at part
+/// `first`; `on_saved` gets each part when it is saved.
 pub fn run(
     paths: &AppPaths,
     engine: &Engine,
     task: &Task,
-    cancel: &AtomicBool,
+    control: &Control,
+    first: usize,
     progress: &mut dyn FnMut(u64, Option<u64>),
+    on_saved: &mut dyn FnMut(SavedFile),
 ) -> anyhow::Result<Option<Finished>> {
     // Read the settings now, so that a changed folder applies.
     let settings = Settings::load(&paths.settings_file).unwrap_or_default();
     match task {
         Task::Version(version) => {
-            match download_version(version, &settings, None, cancel, &mut |_, d, t| {
-                progress(d, t)
-            })? {
+            match download_parts(
+                version,
+                &settings,
+                None,
+                first,
+                control,
+                &mut |_, d, t| progress(d, t),
+                on_saved,
+            )? {
                 VersionOutcome::Saved(files) => Ok(Some(Finished {
-                    message: if !files.is_empty() && files.iter().all(|f| f.verified) {
-                        "Saved, checksum correct".into()
-                    } else {
-                        "Saved".into()
-                    },
+                    message: done_message(&files),
                     path: files.first().map(|f| f.path.clone()),
                 })),
                 VersionOutcome::Cancelled => Ok(None),
@@ -720,7 +811,7 @@ pub fn run(
                 &dir,
                 &paths.cache_dir,
                 &settings.torrent,
-                cancel,
+                &control.cancel,
                 &mut |d, t| progress(d, Some(t)),
             )?;
             Ok(match outcome {
@@ -1005,7 +1096,8 @@ mod tests {
             },
             state,
             attempts: 0,
-            cancel: Arc::default(),
+            saved: Vec::new(),
+            control: Arc::default(),
             stop_as: None,
         };
         let mut items: Vec<Item> = (0..HISTORY as u64 + 5)
