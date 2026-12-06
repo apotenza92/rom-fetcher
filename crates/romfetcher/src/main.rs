@@ -778,6 +778,28 @@ impl MainView {
         cx.notify();
     }
 
+    /// FlareSolverr is now installed: the Vimm's Lair results in the list
+    /// can download, with no new search.
+    fn enable_vimm_downloads(&mut self) {
+        if !managed::flaresolverr_available(&self.paths) {
+            return;
+        }
+        for mirror in self
+            .games
+            .iter_mut()
+            .flat_map(|g| &mut g.versions)
+            .flat_map(|v| &mut v.parts)
+            .flat_map(|p| &mut p.mirrors)
+            .filter(|m| m.source == SourceId::Vimm)
+        {
+            if matches!(mirror.fetch, romfetcher_core::Fetch::Browser { .. }) {
+                mirror.fetch = romfetcher_core::Fetch::VimmForm {
+                    page_url: mirror.page_url.clone(),
+                };
+            }
+        }
+    }
+
     fn set_up_torrents(&mut self, cx: &mut Context<Self>) {
         if self.setup_running() {
             return;
@@ -803,6 +825,7 @@ impl MainView {
                         this.settings.prowlarr = settings.prowlarr;
                         this.settings.sources.insert(SourceId::Prowlarr, true);
                         this.save_settings();
+                        this.enable_vimm_downloads();
                         let text = match report.indexers_added.len() + report.indexers_failed.len()
                         {
                             0 => "Torrent search is on.".to_string(),
@@ -857,9 +880,25 @@ impl MainView {
         );
         // Download (when ROMFetcher can get the file) and the site's page.
         let page = v.best().page_url.clone();
+        // Vimm's Lair downloads need FlareSolverr, which the setup installs.
+        let vimm_waits = !v.can_download()
+            && self.setup_running()
+            && v.parts
+                .iter()
+                .flat_map(|p| &p.mirrors)
+                .any(|m| m.source == SourceId::Vimm);
         let buttons = h_flex()
             .gap_2()
             .flex_none()
+            .items_center()
+            .when(vimm_waits, |el| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Setting up downloads for Vimm's Lair\u{2026}"),
+                )
+            })
             .when(v.can_download(), |el| {
                 el.child(
                     Button::new(("game", index))
