@@ -21,7 +21,7 @@ use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Root, Sizable as _, Theme, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Root, Sizable as _, Theme, h_flex, v_flex};
 use romfetcher_core::download::{VersionOutcome, download_version};
 use romfetcher_core::managed;
 use romfetcher_core::settings::TorrentAction;
@@ -850,19 +850,49 @@ impl Render for MainView {
                     .border_color(theme.border)
                     .text_sm()
                     .child(
-                        div()
+                        // The download folder: click it to choose another one.
+                        h_flex()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Saves to {}", self.settings.download_dir.display())),
-                    )
-                    .child(
-                        Button::new("folder")
-                            .label("Change folder")
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .id("folder")
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_color(theme.muted_foreground)
+                                    .hover(|s| s.bg(theme.secondary).text_color(theme.foreground))
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
+                                    .child(Icon::new(IconName::Folder).small().flex_none())
+                                    .child(div().min_w_0().truncate().child(format!(
+                                        "Saves to {}",
+                                        self.settings.download_dir.display()
+                                    )))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child("Change"),
+                                    ),
+                            )
+                            .child({
+                                let dir = self.settings.download_dir.clone();
+                                Button::new("open-folder")
+                                    .label("Open")
+                                    .small()
+                                    .ghost()
+                                    .flex_none()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        cx.open_with_system(&dir);
+                                    })
+                            }),
                     )
                     .child(
                         Button::new("region")
