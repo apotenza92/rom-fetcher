@@ -136,6 +136,8 @@ jobs:
           set -euo pipefail
           for value in APPLE_NOTARYTOOL_ISSUER_ID APPLE_NOTARYTOOL_KEY_ID APPLE_NOTARYTOOL_KEY_P8_BASE64 APPLE_SIGNING_CERTIFICATE_P12_BASE64 APPLE_SIGNING_CERTIFICATE_PASSWORD APPLE_SIGNING_CERTIFICATE_SHA256 APPLE_SIGNING_IDENTITY APPLE_TEAM_ID; do
             test -n "${!value}" || { echo "::error::$value is not set"; exit 1; }
+            # Remove a byte order mark that a Windows shell can add to a value.
+            printf -v "$value" '%s' "${!value#$'\xEF\xBB\xBF'}"
           done
           version="$(cargo pkgid -p romfetcher | sed 's/.*[#@]//')"
           signing="$RUNNER_TEMP/signing"

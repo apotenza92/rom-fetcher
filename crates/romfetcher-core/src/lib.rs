@@ -12,6 +12,7 @@ pub mod managed;
 pub mod model;
 pub mod naming;
 pub mod platform;
+pub mod queue;
 pub mod search;
 pub mod settings;
 pub mod sources;

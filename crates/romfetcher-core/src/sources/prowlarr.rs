@@ -47,7 +47,7 @@ pub struct TorrentHit {
 
 /// How to get the torrent. Kept out of JSON output: Prowlarr download URLs
 /// can carry the API key.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TorrentLink {
     pub magnet: Option<String>,
     /// A Prowlarr download URL without the `apikey` parameter.

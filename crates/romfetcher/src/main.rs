@@ -11,8 +11,6 @@
 
 mod setup;
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -24,12 +22,13 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tab::{Tab, TabBar};
-use gpui_component::{ActiveTheme as _, Root, Sizable as _, Theme, h_flex, v_flex};
-use romfetcher_core::download::{VersionOutcome, download_version};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Root, Sizable as _, Theme, h_flex, v_flex,
+};
 use romfetcher_core::managed;
+use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
-use romfetcher_core::torrent::{self, TorrentOutcome};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
 use setup::{SetupState, SharedSetup, TorrentPanel};
 
@@ -45,6 +44,7 @@ const MAIN_REGIONS: [Region; 4] = [Region::Usa, Region::Europe, Region::Japan, R
 enum ResultsTab {
     Sites,
     Torrents,
+    Downloads,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,29 +95,6 @@ impl TorrentSort {
     }
 }
 
-#[derive(Clone)]
-enum JobState {
-    /// A step with no byte count, for example a .torrent file from peers.
-    Working(String),
-    Running {
-        done: u64,
-        total: Option<u64>,
-    },
-    Done {
-        message: String,
-        path: Option<PathBuf>,
-    },
-    Failed(String),
-}
-
-struct Job {
-    title: String,
-    state: JobState,
-    cancel: Arc<AtomicBool>,
-}
-
-type Jobs = Arc<Mutex<Vec<Job>>>;
-
 struct MainView {
     paths: AppPaths,
     settings: Settings,
@@ -145,7 +122,7 @@ struct MainView {
     /// The rows that the open tab shows now.
     row_limit: usize,
     results_scroll: ScrollHandle,
-    jobs: Jobs,
+    queue: Queue,
     /// The torrent search setup, from when it starts.
     setup: Option<SharedSetup>,
     /// The site check that runs now, or the last one.
@@ -214,6 +191,14 @@ impl MainView {
             }
         })
         .detach();
+        // The download queue continues the downloads of the last session.
+        let queue = Queue::start(paths.clone(), engine.clone());
+        if queue.busy() {
+            cx.spawn(async move |this, cx| {
+                this.update(cx, |this, cx| this.tick(cx)).ok();
+            })
+            .detach();
+        }
         MainView {
             paths,
             settings,
@@ -237,7 +222,7 @@ impl MainView {
             show_packs: true,
             row_limit: PAGE,
             results_scroll: ScrollHandle::new(),
-            jobs: Arc::new(Mutex::new(Vec::new())),
+            queue,
             setup: None,
             sites_check: None,
             torrents_open: false,
@@ -474,6 +459,7 @@ impl MainView {
         let mut list: Vec<Platform> = match self.tab {
             ResultsTab::Sites => self.games.iter().map(|g| g.platform).collect(),
             ResultsTab::Torrents => self.torrents.iter().map(|t| t.platform).collect(),
+            ResultsTab::Downloads => Vec::new(),
         };
         list.sort_by_key(|p| p.name());
         list.dedup();
@@ -501,15 +487,18 @@ impl MainView {
         list
     }
 
-    fn add_job(&self, title: String, state: JobState) -> (usize, Arc<AtomicBool>) {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut jobs = self.jobs.lock().unwrap();
-        jobs.push(Job {
-            title,
-            state,
-            cancel: cancel.clone(),
-        });
-        (jobs.len() - 1, cancel)
+    /// Add a download to the queue.
+    fn enqueue(&mut self, title: String, task: Task, cx: &mut Context<Self>) {
+        self.notice = match self.queue.add(title, task) {
+            Ok(_) if self.queue.snapshot().paused => {
+                "Added to the queue. The queue is paused: open Downloads and click Resume all."
+                    .into()
+            }
+            Ok(_) => SharedString::default(),
+            Err(AddError::AlreadyQueued) => "This download is already in the queue.".into(),
+        };
+        self.tick(cx);
+        cx.notify();
     }
 
     fn setup_running(&self) -> bool {
@@ -531,47 +520,7 @@ impl MainView {
             return;
         }
         let title = format!("{} ({})", group.title, version.label());
-        let vimm = version
-            .parts
-            .iter()
-            .filter_map(|p| p.downloadable())
-            .any(|e| matches!(e.fetch, romfetcher_core::model::Fetch::VimmForm { .. }));
-        let (id, cancel) = self.add_job(
-            title,
-            if vimm {
-                // The first Vimm download of a session passes its human
-                // check in the background (about 20 seconds).
-                JobState::Working("Opening the Vimm's Lair page\u{2026}".into())
-            } else {
-                JobState::Running {
-                    done: 0,
-                    total: None,
-                }
-            },
-        );
-        let jobs = self.jobs.clone();
-        let settings = self.settings.clone();
-        cx.background_spawn(async move {
-            let result =
-                download_version(&version, &settings, None, &cancel, &mut |_, done, total| {
-                    jobs.lock().unwrap()[id].state = JobState::Running { done, total };
-                });
-            let state = match result {
-                Ok(VersionOutcome::Saved(files)) => JobState::Done {
-                    message: if files.iter().all(|f| f.verified) {
-                        "Saved, checksum correct".into()
-                    } else {
-                        "Saved".into()
-                    },
-                    path: files.first().map(|f| f.path.clone()),
-                },
-                Ok(VersionOutcome::Cancelled) => JobState::Failed("Cancelled".into()),
-                Err(e) => JobState::Failed(format!("{e:#}")),
-            };
-            jobs.lock().unwrap()[id].state = state;
-        })
-        .detach();
-        self.tick(cx);
+        self.enqueue(title, Task::Version(version), cx);
     }
 
     fn get_torrent(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -584,64 +533,16 @@ impl MainView {
             TorrentAction::Builtin if hit.pack => TorrentAction::File,
             a => a,
         };
-        let first = match action {
-            TorrentAction::Builtin => JobState::Running {
-                done: 0,
-                total: None,
-            },
-            TorrentAction::File => JobState::Working("Getting the .torrent file\u{2026}".into()),
-            TorrentAction::Open => JobState::Working("Opening\u{2026}".into()),
-            TorrentAction::Prowlarr => JobState::Working("Sending\u{2026}".into()),
-        };
-        let (id, cancel) = self.add_job(hit.raw_title.clone(), first);
-        let jobs = self.jobs.clone();
-        let settings = self.settings.clone();
-        let engine = self.engine.clone();
-        let cache = self.paths.cache_dir.clone();
-        cx.background_spawn(async move {
-            let prowlarr = engine.prowlarr(&settings);
-            let dir = settings.target_dir(hit.platform);
-            let result = torrent::act(
+        self.enqueue(
+            hit.raw_title.clone(),
+            Task::Torrent {
+                name: hit.title.clone(),
+                platform: hit.platform,
+                link: hit.link.clone(),
                 action,
-                prowlarr.as_ref(),
-                &hit.link,
-                &hit.title,
-                None,
-                &dir,
-                &cache,
-                &settings.torrent,
-                &cancel,
-                &mut |done, total| {
-                    jobs.lock().unwrap()[id].state = JobState::Running {
-                        done,
-                        total: Some(total),
-                    };
-                },
-            );
-            let state = match result {
-                Ok(TorrentOutcome::Saved { path, .. }) => JobState::Done {
-                    message: "Saved the .torrent file".into(),
-                    path: Some(path),
-                },
-                Ok(TorrentOutcome::Downloaded { files }) => JobState::Done {
-                    message: "Saved".into(),
-                    path: files.first().cloned(),
-                },
-                Ok(TorrentOutcome::Opened { app }) => JobState::Done {
-                    message: format!("Opened in {}", app.as_deref().unwrap_or("your torrent app")),
-                    path: None,
-                },
-                Ok(TorrentOutcome::SentToProwlarr) => JobState::Done {
-                    message: "Sent to Prowlarr".into(),
-                    path: None,
-                },
-                Ok(TorrentOutcome::Cancelled) => JobState::Failed("Cancelled".into()),
-                Err(e) => JobState::Failed(format!("{e:#}")),
-            };
-            jobs.lock().unwrap()[id].state = state;
-        })
-        .detach();
-        self.tick(cx);
+            },
+            cx,
+        );
     }
 
     /// Redraw while downloads or the setup run.
@@ -658,10 +559,7 @@ impl MainView {
                 let busy = this
                     .update(cx, |this, cx| {
                         cx.notify();
-                        let running = this.jobs.lock().unwrap().iter().any(|j| {
-                            matches!(j.state, JobState::Running { .. } | JobState::Working(_))
-                        });
-                        let busy = running || this.setup_running();
+                        let busy = this.queue.busy() || this.setup_running();
                         if !busy {
                             this.ticking = false;
                         }
@@ -982,82 +880,494 @@ impl MainView {
         )
     }
 
-    fn render_jobs(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let jobs = self.jobs.lock().unwrap();
-        if jobs.is_empty() {
+    /// One download: title, site, state, buttons and a progress bar. The
+    /// compact form (in the strip below the results) has fewer buttons.
+    fn download_row(
+        &self,
+        item: &ItemView,
+        snap: &Snapshot,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (text, color) = download_status(item, snap, cx);
+        let id = item.id;
+        let ix = id as usize;
+        let button = |name: &'static str, label: &'static str| {
+            Button::new((name, ix)).label(label).small().ghost()
+        };
+        let mut buttons = h_flex().gap_1().flex_none();
+        if !item.stopping {
+            match &item.state {
+                State::Running { .. } => {
+                    if !compact {
+                        buttons = buttons.child(button("dl-pause", "Pause").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.queue.pause(id);
+                                cx.notify();
+                            },
+                        )));
+                    }
+                    buttons = buttons.child(button("dl-cancel", "Cancel").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.queue.cancel(id);
+                            cx.notify();
+                        },
+                    )));
+                }
+                State::Queued => {
+                    if !compact {
+                        buttons = buttons
+                            .child(button("dl-top", "Move to top").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.queue.move_to_front(id);
+                                    cx.notify();
+                                },
+                            )))
+                            .child(button("dl-pause", "Pause").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.queue.pause(id);
+                                    cx.notify();
+                                },
+                            )));
+                    }
+                    buttons = buttons.child(button("dl-cancel", "Cancel").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.queue.cancel(id);
+                            cx.notify();
+                        },
+                    )));
+                }
+                State::Waiting { .. } => {
+                    buttons = buttons.child(button("dl-now", "Try now").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.queue.retry(id);
+                            this.tick(cx);
+                            cx.notify();
+                        },
+                    )));
+                    buttons = buttons.child(button("dl-cancel", "Cancel").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.queue.cancel(id);
+                            cx.notify();
+                        },
+                    )));
+                }
+                State::Paused | State::Failed { .. } | State::Cancelled => {
+                    let label = if item.state == State::Paused {
+                        "Resume"
+                    } else {
+                        "Retry"
+                    };
+                    buttons = buttons.child(button("dl-retry", label).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.queue.retry(id);
+                            this.tick(cx);
+                            cx.notify();
+                        },
+                    )));
+                    if !compact {
+                        buttons = buttons.child(button("dl-remove", "Remove").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.queue.remove(id);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+                State::Done { path, .. } => {
+                    if let Some(path) = path.clone() {
+                        buttons = buttons.child(
+                            button("dl-show", "Show")
+                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                        );
+                    }
+                    if !compact {
+                        buttons = buttons.child(button("dl-remove", "Remove").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.queue.remove(id);
+                                cx.notify();
+                            }),
+                        ));
+                    }
+                }
+            }
+        }
+        let fraction = match item.state {
+            State::Running {
+                done,
+                total: Some(total),
+                ..
+            } if total > 0 => Some((done as f32 / total as f32).clamp(0., 1.)),
+            _ => None,
+        };
+        let failed = matches!(item.state, State::Failed { .. });
+        let status = div()
+            .text_color(color)
+            .max_w(px(if compact { 380. } else { 420. }));
+        // An error message is long: show all of it in the Downloads tab.
+        let status = if failed && !compact {
+            status.child(text)
+        } else {
+            status.truncate().child(text)
+        };
+        v_flex()
+            .gap_1()
+            .when(!compact, |el| {
+                el.px_4().py_2().border_b_1().border_color(theme.border)
+            })
+            .child(
+                h_flex()
+                    .gap_3()
+                    .text_sm()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(item.title.clone()))
+                            .when(!compact, |el| {
+                                el.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(item.lane.name()),
+                                )
+                            }),
+                    )
+                    .child(status)
+                    .child(buttons),
+            )
+            .when_some(fraction, |el, f| {
+                el.child(
+                    div()
+                        .h(px(3.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(f))
+                                .rounded_full()
+                                .bg(theme.primary),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The Downloads tab: every download, with buttons for the queue.
+    fn render_downloads(&self, cx: &mut Context<Self>) -> AnyElement {
+        let snap = self.queue.snapshot();
+        let theme = cx.theme().clone();
+        let running = snap.count(|s| matches!(s, State::Running { .. }));
+        let queued = snap.count(|s| *s == State::Queued);
+        let waiting = snap.count(|s| matches!(s, State::Waiting { .. }));
+        let paused = snap.count(|s| *s == State::Paused);
+        let failed = snap.count(|s| matches!(s, State::Failed { .. }));
+        let finished = snap.count(State::finished);
+
+        let mut parts = Vec::new();
+        if snap.paused {
+            parts.push("Queue paused".to_string());
+        }
+        if running > 0 {
+            parts.push(format!("{running} downloading"));
+        }
+        if queued > 0 {
+            parts.push(format!("{queued} queued"));
+        }
+        if waiting > 0 {
+            parts.push(format!("{waiting} waiting"));
+        }
+        if paused > 0 {
+            parts.push(format!("{paused} paused"));
+        }
+        if failed > 0 {
+            parts.push(format!("{failed} failed"));
+        }
+        let summary = if parts.is_empty() {
+            "No downloads in the queue".to_string()
+        } else {
+            parts.join(" \u{b7} ")
+        };
+
+        let me = cx.entity();
+        let max = snap.max_parallel;
+        let at_once = Button::new("dl-max")
+            .label(format!("At the same time: {max}"))
+            .small()
+            .ghost()
+            .dropdown_menu(move |menu, window, _| {
+                (1..=5).fold(menu, |menu, n| {
+                    menu.item(
+                        PopupMenuItem::new(n.to_string())
+                            .checked(n == max)
+                            .on_click(window.listener_for(&me, move |this, _, _, cx| {
+                                this.settings.max_parallel_downloads = n;
+                                this.save_settings();
+                                this.queue.set_max_parallel(n);
+                                cx.notify();
+                            })),
+                    )
+                })
+            });
+        let header = h_flex()
+            .gap_1()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(summary),
+            )
+            .child(at_once)
+            .child(if snap.paused {
+                Button::new("dl-resume-all")
+                    .label("Resume all")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.queue.resume_all();
+                        this.tick(cx);
+                        cx.notify();
+                    }))
+            } else {
+                Button::new("dl-pause-all")
+                    .label("Pause all")
+                    .small()
+                    .ghost()
+                    .disabled(running + queued + waiting == 0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.queue.pause_all();
+                        cx.notify();
+                    }))
+            })
+            .when(failed > 0, |el| {
+                el.child(
+                    Button::new("dl-retry-failed")
+                        .label("Retry failed")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue.retry_failed();
+                            this.tick(cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(finished > 0, |el| {
+                el.child(
+                    Button::new("dl-clear")
+                        .label("Clear finished")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue.clear_finished();
+                            cx.notify();
+                        })),
+                )
+            });
+
+        let mut list = v_flex().child(header);
+        if snap.items.is_empty() {
+            return list
+                .child(div().p_8().text_color(theme.muted_foreground).child(
+                    "No downloads yet. Click Download on a result, and it joins the queue here.",
+                ))
+                .into_any_element();
+        }
+        let section = |title: &'static str| {
+            div()
+                .px_4()
+                .pt_3()
+                .pb_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(title)
+        };
+        // Running first, then waiting, queued and paused in queue order.
+        let rank = |s: &State| match s {
+            State::Running { .. } => 0,
+            State::Waiting { .. } => 1,
+            State::Queued => 2,
+            State::Paused => 3,
+            _ => 4,
+        };
+        let mut open: Vec<&ItemView> = snap.items.iter().filter(|i| !i.state.finished()).collect();
+        open.sort_by_key(|i| rank(&i.state));
+        if !open.is_empty() {
+            list = list.child(section("In progress"));
+            for item in open {
+                list = list.child(self.download_row(item, &snap, false, cx));
+            }
+        }
+        let done: Vec<&ItemView> = snap
+            .items
+            .iter()
+            .rev()
+            .filter(|i| i.state.finished())
+            .collect();
+        if !done.is_empty() {
+            list = list.child(section("Finished"));
+            for item in done {
+                list = list.child(self.download_row(item, &snap, false, cx));
+            }
+        }
+        list.into_any_element()
+    }
+
+    /// Below the results: the downloads that run now, and a link to the
+    /// Downloads tab.
+    fn render_download_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tab == ResultsTab::Downloads {
             return None;
         }
-        let theme = cx.theme();
-        let mut list = v_flex()
+        let snap = self.queue.snapshot();
+        let rank = |s: &State| match s {
+            State::Running { .. } => 0,
+            State::Waiting { .. } => 1,
+            State::Queued => 2,
+            _ => 3,
+        };
+        let mut open: Vec<&ItemView> = snap.items.iter().filter(|i| i.state.active()).collect();
+        open.sort_by_key(|i| rank(&i.state));
+        let mut rows: Vec<&ItemView> = open.iter().take(2).copied().collect();
+        if rows.is_empty() {
+            // Nothing runs: show the newest download of this session.
+            rows.extend(
+                snap.items
+                    .iter()
+                    .rev()
+                    .find(|i| i.this_session && i.state.finished()),
+            );
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let more = open.len().saturating_sub(rows.len());
+        let mut strip = v_flex()
             .gap_1()
             .px_4()
             .py_2()
             .border_t_1()
             .border_color(theme.border);
-        for (i, job) in jobs.iter().enumerate().rev().take(4) {
-            let cancelling = job.cancel.load(Ordering::Relaxed);
-            let (text, color) = match &job.state {
-                _ if cancelling
-                    && matches!(job.state, JobState::Running { .. } | JobState::Working(_)) =>
-                {
-                    ("Cancelling\u{2026}".to_string(), theme.muted_foreground)
-                }
-                JobState::Working(t) => (t.clone(), theme.muted_foreground),
-                JobState::Running { done, total } => (
-                    match total {
-                        Some(t) if *t > 0 => format!(
-                            "{}%  {} of {}",
-                            done * 100 / t,
-                            human_size(*done),
-                            human_size(*t)
-                        ),
-                        _ => format!("{} so far", human_size(*done)),
-                    },
-                    theme.muted_foreground,
-                ),
-                JobState::Done { message, .. } => (message.clone(), theme.success),
-                JobState::Failed(e) => (e.clone(), theme.danger),
-            };
-            let path = match &job.state {
-                JobState::Done { path: Some(p), .. } => Some(p.clone()),
-                _ => None,
-            };
-            let cancel = matches!(job.state, JobState::Running { .. } | JobState::Working(_))
-                .then(|| job.cancel.clone())
-                .filter(|_| !cancelling);
-            list = list.child(
-                h_flex()
-                    .gap_3()
-                    .text_sm()
-                    .child(div().flex_1().truncate().child(job.title.clone()))
-                    .child(
-                        div()
-                            .text_color(color)
-                            .truncate()
-                            .max_w(px(380.))
-                            .child(text),
-                    )
-                    .when_some(cancel, |el, cancel| {
-                        el.child(
-                            Button::new(("cancel", i))
-                                .label("Cancel")
-                                .small()
-                                .ghost()
-                                .on_click(move |_, _, _| cancel.store(true, Ordering::Relaxed)),
-                        )
-                    })
-                    .when_some(path, |el, path| {
-                        el.child(
-                            Button::new(("show", i))
-                                .label("Show")
-                                .small()
-                                .ghost()
-                                .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                        )
-                    }),
-            );
+        for item in rows {
+            strip = strip.child(self.download_row(item, &snap, true, cx));
         }
-        Some(list)
+        let note = if snap.paused {
+            "The queue is paused".to_string()
+        } else if more > 0 {
+            format!("{more} more in the queue")
+        } else {
+            String::new()
+        };
+        Some(
+            strip
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(theme.muted_foreground)
+                                .child(note),
+                        )
+                        .child(
+                            Button::new("dl-all")
+                                .label("All downloads")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.tab = ResultsTab::Downloads;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// The state of a download as text, with its color.
+fn download_status(item: &ItemView, snap: &Snapshot, cx: &App) -> (String, Hsla) {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    if item.stopping {
+        return ("Stopping\u{2026}".into(), muted);
+    }
+    let now = romfetcher_core::queue::now();
+    let again = if item.attempts > 1 {
+        format!(" (try {})", item.attempts)
+    } else {
+        String::new()
+    };
+    match &item.state {
+        State::Running {
+            step: Some(step), ..
+        } => (format!("{step}{again}"), muted),
+        State::Running { done, total, .. } => (
+            match total {
+                Some(t) if *t > 0 => format!(
+                    "{}%  {} of {}{again}",
+                    done * 100 / t,
+                    human_size(*done),
+                    human_size(*t)
+                ),
+                _ => format!("{} so far{again}", human_size(*done)),
+            },
+            muted,
+        ),
+        State::Queued => match snap.cooldown(item.lane) {
+            Some(until) => (
+                format!(
+                    "Queued, starts in {} \u{b7} {} asked to slow down",
+                    human_wait(until.saturating_sub(now)),
+                    item.lane.name()
+                ),
+                theme.warning,
+            ),
+            None if snap.paused => ("Queued (the queue is paused)".into(), muted),
+            None => ("Queued".into(), muted),
+        },
+        State::Waiting { until, reason } => (
+            format!(
+                "Next try in {} \u{b7} {reason}",
+                human_wait(until.saturating_sub(now))
+            ),
+            theme.warning,
+        ),
+        State::Paused => ("Paused".into(), muted),
+        State::Done { message, .. } => (message.clone(), theme.success),
+        State::Failed { error } => (capitalize(error), theme.danger),
+        State::Cancelled => ("Cancelled".into(), muted),
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `45 s`, `3 min 20 s` or `1 h 5 min`.
+fn human_wait(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 if secs.is_multiple_of(60) => format!("{} min", secs / 60),
+        60..3600 => format!("{} min {} s", secs / 60, secs % 60),
+        _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
 }
 
@@ -1145,6 +1455,7 @@ impl Render for MainView {
                 Some("Searching torrent sites\u{2026}".into())
             }
             ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
+            ResultsTab::Downloads => None,
         };
         if self.auto_torrents && self.tab == ResultsTab::Torrents {
             list = list.child(
@@ -1171,6 +1482,9 @@ impl Render for MainView {
             list = list.child(note("Type a game name and press Enter.".into()));
         }
         match self.tab {
+            ResultsTab::Downloads => {
+                list = list.child(self.render_downloads(cx));
+            }
             ResultsTab::Sites => {
                 let visible = self.visible_games();
                 total = visible.len();
@@ -1301,25 +1615,33 @@ impl Render for MainView {
         } else {
             format!("Torrents ({})", self.torrents.len())
         };
+        let active_downloads = self.queue.snapshot().count(State::active);
+        let downloads_label = if active_downloads > 0 {
+            format!("Downloads ({active_downloads})")
+        } else {
+            "Downloads".to_string()
+        };
         let tabs = TabBar::new("tabs")
             .underline()
             .small()
             .selected_index(match self.tab {
                 ResultsTab::Sites => 0,
                 ResultsTab::Torrents => 1,
+                ResultsTab::Downloads => 2,
             })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                this.tab = if *ix == 0 {
-                    ResultsTab::Sites
-                } else {
-                    ResultsTab::Torrents
+                this.tab = match *ix {
+                    0 => ResultsTab::Sites,
+                    1 => ResultsTab::Torrents,
+                    _ => ResultsTab::Downloads,
                 };
                 this.platform = None;
                 this.reset_rows();
                 cx.notify();
             }))
             .child(Tab::new().label(sites_label))
-            .child(Tab::new().label(torrents_label));
+            .child(Tab::new().label(torrents_label))
+            .child(Tab::new().label(downloads_label));
 
         // Filters and sort for the open tab.
         let me = cx.entity();
@@ -1355,8 +1677,13 @@ impl Render for MainView {
                 },
             )
         };
-        let mut filters = h_flex().gap_1().child(platform_menu);
+        let mut filters = h_flex()
+            .gap_1()
+            .when(self.tab != ResultsTab::Downloads, |el| {
+                el.child(platform_menu)
+            });
         match self.tab {
+            ResultsTab::Downloads => {}
             ResultsTab::Sites => {
                 let regions = self.result_regions();
                 let current = self.region;
@@ -1574,7 +1901,7 @@ impl Render for MainView {
                         .vertical_scrollbar(&self.results_scroll),
                 ),
             )
-            .children(self.render_jobs(cx))
+            .children(self.render_download_strip(cx))
             .children(dialog_layer)
     }
 }

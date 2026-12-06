@@ -12,6 +12,18 @@ use crate::model::{Fetch, RomEntry};
 use crate::settings::sanitize_file_name;
 use crate::sources::{planetemu, vimm};
 
+/// The connection stopped before the file was complete. A new try can work.
+#[derive(Debug)]
+pub struct Interrupted(pub String);
+
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Interrupted {}
+
 #[derive(Debug)]
 pub enum Outcome {
     /// The saved files (one for each disc on some sites), and whether the
@@ -32,7 +44,7 @@ pub fn download(
     let (requests, total) = match &entry.fetch {
         Fetch::Direct { url } => (vec![client.get(url)], None),
         Fetch::PlanetEmuForm { page_url, .. } => {
-            let page = client.get(page_url).send()?.error_for_status()?.text()?;
+            let page = http::check(client.get(page_url).send()?)?.text()?;
             let (rom_id, _) = planetemu::parse_download_form(&page)
                 .context("the Planet Emulation page has no download form")?;
             let request = client
@@ -81,7 +93,7 @@ fn save_response(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> anyhow::Result<Option<(PathBuf, bool, u64)>> {
-    let mut response = response.error_for_status()?;
+    let mut response = http::check(response)?;
     let content_type = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -125,7 +137,9 @@ fn save_response(
             Err(e) => {
                 drop(file);
                 let _ = std::fs::remove_file(&part_path);
-                return Err(e).context("the download stopped");
+                return Err(anyhow::Error::new(Interrupted(format!(
+                    "the download stopped: {e}"
+                ))));
             }
         };
         file.write_all(&buf[..n])?;
@@ -144,7 +158,10 @@ fn save_response(
         && response.content_length().is_some()
     {
         let _ = std::fs::remove_file(&part_path);
-        bail!("the download is incomplete ({done} of {expected} bytes)");
+        return Err(Interrupted(format!(
+            "the download is incomplete ({done} of {expected} bytes)"
+        ))
+        .into());
     }
 
     let mut verified = false;

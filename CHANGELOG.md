@@ -8,6 +8,12 @@ The first release, for Windows x64, Linux x64 and macOS (Apple silicon and Intel
   in one window. Results show in two tabs, "ROM & ISO Sites" and "Torrents", with filters and sort
   orders.
 - Download games with one click. A game with more than one disc downloads all of its discs.
+- Downloads go into a queue, with a Downloads tab to manage it: pause, resume, cancel, retry, move to
+  top, "Pause all", "Retry failed" and "Clear finished". "At the same time" sets how many downloads
+  run together, and Vimm's Lair and Planet Emulation get one download at a time.
+- When a site answers "429 Too Many Requests", all downloads from that site wait for the time that
+  the site asks, and then try again. A connection that stops tries again 3 times. The queue
+  continues after a restart.
 - Vimm's Lair downloads work: FlareSolverr passes the site's human check in the background.
 - Torrent search sets itself up at the first start. ROMFetcher installs and runs its own Prowlarr and
   FlareSolverr, adds the public sites with console and PC games, and checks the sites each day.

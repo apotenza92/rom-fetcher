@@ -11,6 +11,8 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::model::{Fetch, RomEntry, SourceId};
 use crate::naming::{Region, match_key};
 use crate::platform::Platform;
@@ -18,7 +20,7 @@ use crate::search::Query;
 use crate::settings::{HideFilters, Settings};
 
 /// One file, available from one or more sources.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Part {
     pub disc: Option<u32>,
     /// The best mirror first: direct downloads before browser pages.
@@ -39,7 +41,7 @@ impl Part {
 }
 
 /// One release of a game: one file, or one file for each disc.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Version {
     /// Sorted by disc number.
     pub parts: Vec<Part>,
