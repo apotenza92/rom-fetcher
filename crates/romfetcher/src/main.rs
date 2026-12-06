@@ -18,10 +18,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{ActiveTheme as _, Root, Sizable as _, Theme, h_flex, v_flex};
@@ -148,6 +148,11 @@ struct MainView {
     jobs: Jobs,
     /// The torrent search setup, from when it starts.
     setup: Option<SharedSetup>,
+    /// The site check that runs now, or the last one.
+    sites_check: Option<SharedSetup>,
+    /// The "Torrent settings" popup is open.
+    torrents_open: bool,
+    torrent_panel: Option<Entity<TorrentPanel>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -174,6 +179,26 @@ impl MainView {
             })
             .detach();
         }
+        // Check the torrent sites once a day: add new sites, turn off the
+        // sites that do not answer.
+        cx.spawn(async move |this, cx| {
+            let mut wait = Duration::from_secs(20);
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = Duration::from_secs(60 * 60);
+                let alive = this.update(cx, |this, cx| {
+                    let due = this.settings.source_enabled(SourceId::Prowlarr)
+                        && managed::sites_check_due(&this.paths, &this.settings);
+                    if due {
+                        this.check_sites(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         MainView {
             paths,
             settings,
@@ -199,6 +224,9 @@ impl MainView {
             results_scroll: ScrollHandle::new(),
             jobs: Arc::new(Mutex::new(Vec::new())),
             setup: None,
+            sites_check: None,
+            torrents_open: false,
+            torrent_panel: None,
             ticking: false,
             _subscriptions: vec![subscription],
         }
@@ -642,16 +670,50 @@ impl MainView {
         .detach();
     }
 
-    /// Open the "Torrent settings" modal.
-    fn open_torrents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let me = cx.weak_entity();
-        let panel = cx.new(|cx| TorrentPanel::new(me, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Torrent settings")
-                .w(px(580.))
-                .child(panel.clone())
-        });
+    /// Open or close the "Torrent settings" popup.
+    fn show_torrent_settings(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.torrents_open = open;
+        self.torrent_panel = if open {
+            let me = cx.weak_entity();
+            Some(cx.new(|cx| TorrentPanel::new(me, cx)))
+        } else {
+            None
+        };
+        cx.notify();
+    }
+
+    fn sites_check_running(&self) -> bool {
+        self.sites_check
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap().running())
+    }
+
+    /// Check the torrent sites now: add new sites, turn off the sites that
+    /// do not answer and turn on again the sites that answer.
+    fn check_sites(&mut self, cx: &mut Context<Self>) {
+        if self.sites_check_running() || self.setup_running() || !self.settings.prowlarr.managed {
+            return;
+        }
+        let state: SharedSetup = Arc::new(Mutex::new(SetupState::sites_only()));
+        self.sites_check = Some(state.clone());
+        let (paths, settings) = (self.paths.clone(), self.settings.clone());
+        cx.spawn(async move |this, cx| {
+            let events = state.clone();
+            let result = cx
+                .background_spawn(async move {
+                    managed::check_sites(&paths, &settings, &|event| {
+                        events.lock().unwrap().apply(event)
+                    })
+                })
+                .await;
+            state
+                .lock()
+                .unwrap()
+                .finish(result.map(|_| String::new()).map_err(|e| format!("{e:#}")));
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Turn torrent search on: set it up the first time, else start it.
@@ -1064,8 +1126,8 @@ impl Render for MainView {
                                 .label("Torrent settings")
                                 .small()
                                 .outline()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_torrents(window, cx)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_torrent_settings(true, cx)
                                 })),
                         ),
                 );
@@ -1309,15 +1371,24 @@ impl Render for MainView {
             }
         }
 
-        let torrent_settings = bar_button(
-            "torrent-settings",
-            if self.setup_running() {
-                "Torrent settings (setting up\u{2026})".into()
-            } else {
-                "Torrent settings".into()
-            },
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.open_torrents(window, cx)));
+        let torrent_settings = Popover::new("torrent-settings-popup")
+            .anchor(Anchor::TopRight)
+            .open(self.torrents_open)
+            .on_open_change(
+                cx.listener(|this, open: &bool, _, cx| this.show_torrent_settings(*open, cx)),
+            )
+            .trigger(bar_button(
+                "torrent-settings",
+                if self.setup_running() {
+                    "Torrent settings (setting up\u{2026})".into()
+                } else if self.sites_check_running() {
+                    "Torrent settings (checking sites\u{2026})".into()
+                } else {
+                    "Torrent settings".into()
+                },
+            ))
+            .w(px(540.))
+            .children(self.torrent_panel.clone());
         let dir = self.settings.download_dir.clone();
 
         v_flex()

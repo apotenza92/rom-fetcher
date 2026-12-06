@@ -15,7 +15,7 @@ Private project. Download only games that you have the right to use.
 | Internet Archive (No-Intro and Redump sets) | Local index of 84 sets (about 61,000 files) | Direct, CRC32 and SHA-1 checked | Some sets need an archive.org login; ROMFetcher then opens the page. |
 | Vimm's Lair (wiki rating 4/5) | Site search | Browser only | Each game page has a Cloudflare human check. |
 | Planet Emulation (wiki rating 4/5) | Site search | Direct | Hosts homebrew, public-domain and freely distributable titles only. |
-| Torrents through Prowlarr (optional) | Knaben, The Pirate Bay, LimeTorrents, Nyaa.si, 1337x | Built-in client, your torrent app, or Prowlarr's client | See "Torrent search". |
+| Torrents through Prowlarr (optional) | All public English sites in Prowlarr with console and PC games (1337x, Knaben, The Pirate Bay and more) | Built-in client, your torrent app, or Prowlarr's client | See "Torrent search". |
 
 The site list comes from the 4-dot sites on the Emulation General Wiki
 [ROM & ISO sites](https://emulation.gametechwiki.com/index.php/ROM_%26_ISO_sites) page (checked 2026-12-06).
@@ -54,8 +54,13 @@ Torrent search is off until you turn it on. Then ROMFetcher does these steps:
    Cloudflare checks. FlareSolverr has no macOS program, so on macOS the indexers behind those checks
    (1337x, LimeTorrents) are left out.
 3. It starts both programs on 127.0.0.1 only (Prowlarr on port 9697, FlareSolverr on port 8192), and adds
-   five public indexers: Knaben, The Pirate Bay, LimeTorrents, Nyaa.si and 1337x.
+   each indexer that Prowlarr lists as torrent, public, English (en-US), with both the Console and PC
+   categories. Examples are 1337x, Knaben, The Pirate Bay, LimeTorrents, kickasstorrents and Uindex.
+   Prowlarr tests each site before it is added.
 4. It starts them again when needed, and stops them when the window closes.
+5. Once a day, it checks the sites again. It adds new sites that match, turns off sites that do not
+   answer, and turns on again sites that answer. A site that moved gets a mirror address that answers.
+   Click "Check now" in "Torrent settings", or run `romfetcher-cli prowlarr check-sites`, to check now.
 
 Nothing outside ROMFetcher's folder is changed, and ROMFetcher needs no Docker and no server. Open
 http://127.0.0.1:9697 while the programs run to add more indexers.
@@ -105,6 +110,7 @@ romfetcher-cli settings set platform_dir.gba D:/ROMs/GBA
 romfetcher-cli index --refresh
 
 romfetcher-cli prowlarr setup                          # turn on torrent search
+romfetcher-cli prowlarr check-sites                    # add new sites, turn off sites that fail
 romfetcher-cli search "mario kart wii"                 # torrents are listed as t1, t2, ...
 romfetcher-cli download "mario kart wii" --pick t1     # built-in client
 romfetcher-cli files "no-intro nintendo 64" --pick t1  # list the files in a pack

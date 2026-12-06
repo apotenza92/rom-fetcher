@@ -1,12 +1,13 @@
-//! The "Torrent search" modal: turn torrent search on or off, and follow
-//! the setup: each step with its state, a progress bar for the downloads,
-//! and each torrent site.
+//! The "Torrent settings" popup: turn torrent search on or off, follow the
+//! setup (each step with its state, a progress bar for the downloads, and
+//! each torrent site), and check the torrent sites.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::Disableable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement as _;
@@ -48,6 +49,14 @@ impl SetupState {
             bytes: None,
             sites: Vec::new(),
             outcome: None,
+        }
+    }
+
+    /// A state for a site check, which has only the sites step.
+    pub fn sites_only() -> Self {
+        SetupState {
+            steps: vec![(Step::Sites, StepStatus::Waiting)],
+            ..Self::new()
         }
     }
 
@@ -103,8 +112,8 @@ impl SetupState {
     }
 }
 
-/// The content of the "Torrent search" modal: turn torrent search on or
-/// off, and see the setup while it runs.
+/// The content of the "Torrent settings" popup: turn torrent search on or
+/// off, see the setup while it runs, and check the sites.
 pub struct TorrentPanel {
     main: WeakEntity<MainView>,
     _poll: Task<()>,
@@ -134,12 +143,14 @@ impl Render for TorrentPanel {
         let Some(main) = self.main.upgrade() else {
             return div().into_any_element();
         };
-        let (setup, installed, enabled) = {
+        let (setup, sites_check, installed, enabled, managed) = {
             let m = main.read(cx);
             (
                 m.setup.clone(),
+                m.sites_check.clone(),
                 m.settings.prowlarr.configured(),
                 m.settings.source_enabled(SourceId::Prowlarr),
+                m.settings.prowlarr.managed,
             )
         };
         let running = setup.as_ref().is_some_and(|s| s.lock().unwrap().running());
@@ -184,21 +195,62 @@ impl Render for TorrentPanel {
             );
         }
 
-        let steps = setup.as_ref().map(|s| {
+        // The setup of this session. When torrent search is on, the last
+        // site check replaces it.
+        let shown = if on && !running {
+            sites_check.clone().or(setup.clone())
+        } else {
+            setup.clone()
+        };
+        let steps = shown.as_ref().map(|s| {
             let st = s.lock().unwrap();
             let mut steps = render_steps(&st, &theme);
             if let Some(outcome) = &st.outcome {
                 let (text, color) = match outcome {
                     Ok(t) => (t.clone(), theme.success),
-                    Err(e) => (format!("The setup failed: {e}"), theme.danger),
+                    Err(e) => (format!("Failed: {e}"), theme.danger),
                 };
-                steps = steps.child(div().text_sm().text_color(color).child(text));
+                if !text.is_empty() {
+                    steps = steps.child(div().text_sm().text_color(color).child(text));
+                }
             }
             div()
                 .id("setup-steps")
                 .max_h(px(380.))
                 .overflow_y_scrollbar()
                 .child(div().pt_2().child(steps))
+        });
+
+        // Site checks: only for the Prowlarr that ROMFetcher runs.
+        let checking = sites_check
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap().running());
+        let sites_row = (on && managed).then(|| {
+            let m = main.clone();
+            h_flex()
+                .items_start()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(if checking {
+                            "Checking the sites\u{2026}"
+                        } else {
+                            "ROMFetcher checks the sites each day. It adds new public sites \
+                             with console and PC games, and turns off sites that do not answer."
+                        }),
+                )
+                .child(
+                    Button::new("check-sites")
+                        .label("Check now")
+                        .small()
+                        .outline()
+                        .disabled(checking)
+                        .on_click(move |_, _, cx| m.update(cx, |m, cx| m.check_sites(cx))),
+                )
         });
 
         v_flex()
@@ -219,6 +271,7 @@ impl Render for TorrentPanel {
                     )
                     .child(actions),
             )
+            .children(sites_row)
             .when(running, |el| {
                 el.child(
                     div()
@@ -349,12 +402,28 @@ fn render_steps(st: &SetupState, theme: &Theme) -> Div {
                         "added".to_string(),
                         muted,
                     ),
-                    SiteState::Present => (
+                    SiteState::Working => (
                         Icon::new(IconName::Check)
                             .xsmall()
                             .text_color(theme.success)
                             .into_any_element(),
-                        "already added".to_string(),
+                        "works".to_string(),
+                        muted,
+                    ),
+                    SiteState::TurnedOn => (
+                        Icon::new(IconName::Check)
+                            .xsmall()
+                            .text_color(theme.success)
+                            .into_any_element(),
+                        "works again, turned on".to_string(),
+                        muted,
+                    ),
+                    SiteState::TurnedOff { reason } => (
+                        Icon::new(IconName::TriangleAlert)
+                            .xsmall()
+                            .text_color(theme.warning)
+                            .into_any_element(),
+                        format!("turned off. {reason}"),
                         muted,
                     ),
                     SiteState::Failed { reason } => (
@@ -362,7 +431,7 @@ fn render_steps(st: &SetupState, theme: &Theme) -> Div {
                             .xsmall()
                             .text_color(theme.danger)
                             .into_any_element(),
-                        reason.clone(),
+                        format!("not added. {reason}"),
                         theme.danger,
                     ),
                 };
@@ -379,7 +448,7 @@ fn render_steps(st: &SetupState, theme: &Theme) -> Div {
                                 .justify_center()
                                 .child(icon),
                         )
-                        .child(div().w(px(110.)).flex_none().child(name.clone()))
+                        .child(div().w(px(150.)).flex_none().child(name.clone()))
                         .child(div().flex_1().min_w_0().text_color(color).child(text)),
                 );
             }

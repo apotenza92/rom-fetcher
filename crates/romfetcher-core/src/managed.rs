@@ -22,9 +22,8 @@ use crate::sources::prowlarr::Prowlarr;
 pub const PORT: u16 = 9697;
 pub const FLARESOLVERR_PORT: u16 = 8192;
 
-/// Public indexers with console and PC game torrents, by Prowlarr
-/// definition name.
-pub const INDEXERS: &[&str] = &["knaben", "thepiratebay", "limetorrents", "nyaasi", "1337x"];
+/// The time between two automatic site checks.
+pub const SITE_CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 struct Layout {
     root: PathBuf,
@@ -118,7 +117,7 @@ impl Step {
             Step::Prowlarr => "Download Prowlarr",
             Step::FlareSolverr => "Download FlareSolverr",
             Step::Start => "Start Prowlarr and FlareSolverr",
-            Step::Sites => "Add torrent sites",
+            Step::Sites => "Torrent sites",
         }
     }
 }
@@ -133,8 +132,15 @@ pub enum SiteState {
         of: usize,
     },
     Added,
-    /// The site was added in an earlier setup.
-    Present,
+    /// The site was on and it answers.
+    Working,
+    /// The site was off, and it answers now: it is on again.
+    TurnedOn,
+    /// The site did not answer, so it is off now.
+    TurnedOff {
+        reason: String,
+    },
+    /// The site was not added.
     Failed {
         reason: String,
     },
@@ -303,22 +309,15 @@ pub fn install(
     );
 
     begin(Step::Sites, "Prowlarr tests each site before it adds it");
-    let (added, failed) = configure(&client, flare_ok, on)?;
-    let present = client
-        .indexers()
-        .map(|list| list.into_iter().filter(|i| i.enable).count())
-        .unwrap_or(added.len());
-    end(
-        Step::Sites,
-        present > 0,
-        &format!("{present} of {} sites are on", INDEXERS.len().max(present)),
-    );
+    let sites = configure(&client, flare_ok, on)?;
+    mark_sites_checked(&l);
+    end(Step::Sites, sites.on() > 0, &sites.summary());
     Ok(SetupReport {
         url: settings.prowlarr.url.clone(),
         version,
         flaresolverr,
-        indexers_added: added,
-        indexers_failed: failed,
+        indexers_added: sites.added,
+        indexers_failed: sites.failed,
     })
 }
 
@@ -328,6 +327,66 @@ fn sentence_case(text: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
+}
+
+/// True when the managed Prowlarr is set up and its sites were not checked
+/// in the last [`SITE_CHECK_EVERY`].
+pub fn sites_check_due(paths: &AppPaths, settings: &Settings) -> bool {
+    if !settings.prowlarr.managed {
+        return false;
+    }
+    let file = layout(paths).root.join("sites-checked.txt");
+    let last = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    unix_now().saturating_sub(last) >= SITE_CHECK_EVERY.as_secs()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn mark_sites_checked(l: &Layout) {
+    let _ = std::fs::write(l.root.join("sites-checked.txt"), unix_now().to_string());
+}
+
+/// Check the sites of the managed Prowlarr: add new sites that match
+/// [`wanted_definition`], turn off sites that do not answer, and turn on
+/// again sites that answer. Starts Prowlarr when it does not run.
+pub fn check_sites(
+    paths: &AppPaths,
+    settings: &Settings,
+    on: &(dyn Fn(SetupEvent) + Sync),
+) -> anyhow::Result<SitesReport> {
+    anyhow::ensure!(
+        settings.prowlarr.managed,
+        "ROMFetcher does not manage this Prowlarr"
+    );
+    on(SetupEvent::Begin {
+        step: Step::Sites,
+        text: "Starting Prowlarr".into(),
+    });
+    ensure_running(paths, settings)?;
+    let l = layout(paths);
+    let flare_ok =
+        flaresolverr_exe(&l).exists() && wait_flaresolverr(Duration::from_secs(90)).is_ok();
+    let client = Prowlarr::new(&settings.prowlarr).context("Prowlarr is not set up")?;
+    on(SetupEvent::Begin {
+        step: Step::Sites,
+        text: "Prowlarr tests each site".into(),
+    });
+    let sites = configure(&client, flare_ok, on)?;
+    mark_sites_checked(&l);
+    on(SetupEvent::End {
+        step: Step::Sites,
+        ok: sites.on() > 0,
+        text: sites.summary(),
+    });
+    Ok(sites)
 }
 
 /// Start the managed Prowlarr (and FlareSolverr) when it does not answer.
@@ -699,12 +758,63 @@ fn write_config(data: &Path, key: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Add the FlareSolverr proxy and the public indexers that are missing.
+/// True for the Prowlarr definitions that ROMFetcher adds: public torrent
+/// sites in English with both console and PC games. These are the filters
+/// "torrent, en-US, Public, Console, PC" in Prowlarr's "Add indexer" list.
+pub fn wanted_definition(def: &Value) -> bool {
+    let categories: Vec<i64> = def["capabilities"]["categories"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|c| c["id"].as_i64()).collect())
+        .unwrap_or_default();
+    def["protocol"] == "torrent"
+        && def["privacy"] == "public"
+        && def["language"] == "en-US"
+        && categories.contains(&CONSOLE)
+        && categories.contains(&PC)
+}
+
+/// Newznab category ids.
+const CONSOLE: i64 = 1000;
+const PC: i64 = 4000;
+
+/// The result of a site check.
+#[derive(Debug, Default, Serialize)]
+pub struct SitesReport {
+    /// Sites that were added now.
+    pub added: Vec<String>,
+    /// Sites that are on and answer.
+    pub working: Vec<String>,
+    /// Sites that are not added or are off, with the reason.
+    pub failed: Vec<String>,
+}
+
+impl SitesReport {
+    pub fn on(&self) -> usize {
+        self.added.len() + self.working.len()
+    }
+
+    pub fn summary(&self) -> String {
+        let total = self.on() + self.failed.len();
+        format!("{} of {total} sites are on", self.on())
+    }
+}
+
+/// What one site check found.
+enum Outcome {
+    Added(String),
+    Working(String),
+    Failed(String),
+}
+
+/// Add the FlareSolverr proxy and every wanted site that is missing. Then
+/// test each torrent site: turn off the sites that do not answer, and turn
+/// on again the sites that answer. A site that moved gets a mirror address
+/// that answers.
 fn configure(
     client: &Prowlarr,
     flaresolverr: bool,
     on: &(dyn Fn(SetupEvent) + Sync),
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+) -> anyhow::Result<SitesReport> {
     let http = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(90))
         .build()?;
@@ -717,9 +827,10 @@ fn configure(
             .error_for_status()?
             .json()?)
     };
-    let post = |path: &str, body: &Value| -> anyhow::Result<Value> {
+    // POST or PUT a body. An error gets Prowlarr's own reason.
+    let send = |method: reqwest::Method, path: &str, body: &Value| -> anyhow::Result<Value> {
         let resp = http
-            .post(api(path))
+            .request(method, api(path))
             .header("X-Api-Key", client.key())
             .json(body)
             .send()?;
@@ -740,8 +851,9 @@ fn configure(
         }
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     };
+    let post = |path: &str, body: &Value| send(reqwest::Method::POST, path, body);
 
-    let mut tags: Vec<i64> = Vec::new();
+    let mut flare_tag: Option<i64> = None;
     if flaresolverr {
         let existing = get("tag")?;
         let tag = existing
@@ -754,7 +866,7 @@ fn configure(
                 .as_i64()
                 .context("Prowlarr did not make the tag")?,
         };
-        tags.push(tag);
+        flare_tag = Some(tag);
         let proxies = get("indexerProxy")?;
         let has = proxies
             .as_array()
@@ -784,16 +896,37 @@ fn configure(
     }
 
     let existing = get("indexer")?;
-    let have: Vec<String> = existing
+    let existing: Vec<Value> = existing
         .as_array()
         .map(|a| {
             a.iter()
-                .filter_map(|i| i["definitionName"].as_str().map(str::to_lowercase))
+                .filter(|i| i["protocol"] == "torrent")
+                .cloned()
                 .collect()
         })
         .unwrap_or_default();
     let schema = get("indexer/schema")?;
     let schema = schema.as_array().cloned().unwrap_or_default();
+    let definition = |v: &Value| v["definitionName"].as_str().unwrap_or("").to_lowercase();
+
+    // The work: each torrent site that is in Prowlarr, then each wanted
+    // site that is not.
+    let mut work: Vec<(Value, Option<Value>)> = existing
+        .iter()
+        .map(|i| {
+            let def = schema
+                .iter()
+                .find(|s| definition(s) == definition(i))
+                .cloned();
+            (i.clone(), def)
+        })
+        .collect();
+    for def in schema.iter().filter(|d| wanted_definition(d)) {
+        if !existing.iter().any(|i| definition(i) == definition(def)) {
+            work.push((Value::Null, Some(def.clone())));
+        }
+    }
+
     let site = |name: &str, state| {
         on(SetupEvent::Site {
             name: name.to_string(),
@@ -803,104 +936,167 @@ fn configure(
 
     // Each site test can take a minute (more through FlareSolverr), so the
     // sites are tested at the same time.
-    let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
-        let workers: Vec<_> = INDEXERS
-            .iter()
-            .map(|want| {
-                let def = schema
-                    .iter()
-                    .find(|s| {
-                        s["definitionName"]
-                            .as_str()
-                            .is_some_and(|d| d.eq_ignore_ascii_case(want))
-                    })
-                    .cloned();
-                let present = have.iter().any(|h| h == want);
-                let (tags, post, site) = (&tags, &post, &site);
-                scope.spawn(move || -> Option<Result<String, String>> {
-                    let Some(mut def) = def else {
-                        site(
-                            want,
-                            SiteState::Failed {
-                                reason: "not in this Prowlarr version".into(),
-                            },
-                        );
-                        return Some(Err(format!("{want}: not in this Prowlarr version")));
-                    };
-                    let name = def["name"].as_str().unwrap_or(want).to_string();
-                    if present {
-                        site(&name, SiteState::Present);
-                        return None;
-                    }
-                    def["enable"] = json!(true);
-                    def["appProfileId"] = json!(1);
-                    def["priority"] = json!(25);
-                    def["tags"] = json!(tags);
-                    // Sites move between mirror addresses: try each one that
-                    // Prowlarr lists until one answers.
-                    let base_field = def["fields"]
-                        .as_array()
-                        .and_then(|fields| fields.iter().position(|f| f["name"] == "baseUrl"));
-                    let mut mirrors: Vec<Value> =
-                        def["indexerUrls"].as_array().cloned().unwrap_or_default();
-                    if base_field.is_none() || mirrors.is_empty() {
-                        mirrors = vec![Value::Null];
-                    }
-                    let started = Instant::now();
-                    let mut last = String::new();
-                    let of = mirrors.len();
-                    for (n, mirror) in mirrors.into_iter().enumerate() {
-                        if n > 0 && started.elapsed() > SITE_LIMIT {
-                            break;
-                        }
-                        if let (Some(i), false) = (base_field, mirror.is_null()) {
-                            def["fields"][i]["value"] = mirror.clone();
-                        }
-                        let address = mirror
-                            .as_str()
-                            .map(|m| m.trim_end_matches('/').to_string())
-                            .unwrap_or_default();
-                        site(
-                            &name,
-                            SiteState::Checking {
-                                address,
-                                attempt: n + 1,
-                                of,
-                            },
-                        );
-                        match post("indexer?forceSave=true", &def) {
-                            Ok(_) => {
-                                site(&name, SiteState::Added);
-                                return Some(Ok(name));
-                            }
-                            Err(e) => last = format!("{e:#}"),
-                        }
-                    }
-                    let reason = short_reason(&last);
-                    site(
-                        &name,
-                        SiteState::Failed {
-                            reason: reason.clone(),
-                        },
-                    );
-                    Some(Err(format!("{name}: {reason}")))
-                })
+    let results: Vec<Outcome> = std::thread::scope(|scope| {
+        let workers: Vec<_> = work
+            .into_iter()
+            .map(|(present, def)| {
+                let (send, site) = (&send, &site);
+                scope.spawn(move || check_site(present, def, flare_tag, send, site))
             })
             .collect();
-        workers
-            .into_iter()
-            .filter_map(|w| w.join().ok().flatten())
-            .collect()
+        workers.into_iter().filter_map(|w| w.join().ok()).collect()
     });
-    let mut added = Vec::new();
-    let mut failed = Vec::new();
+    let mut report = SitesReport::default();
     for r in results {
         match r {
-            Ok(n) => added.push(n),
-            Err(e) => failed.push(e),
+            Outcome::Added(n) => report.added.push(n),
+            Outcome::Working(n) => report.working.push(n),
+            Outcome::Failed(e) => report.failed.push(e),
         }
     }
-    Ok((added, failed))
+    Ok(report)
+}
+
+/// Add one site, or test one site that Prowlarr has. `present` is the
+/// site in Prowlarr (null when it is not added), `def` its definition.
+fn check_site(
+    present: Value,
+    def: Option<Value>,
+    flare_tag: Option<i64>,
+    send: &dyn Fn(reqwest::Method, &str, &Value) -> anyhow::Result<Value>,
+    site: &dyn Fn(&str, SiteState),
+) -> Outcome {
+    let adding = present.is_null();
+    let mut body = if adding {
+        let Some(mut d) = def.clone() else {
+            return Outcome::Failed("a site with no definition".into());
+        };
+        d["appProfileId"] = json!(1);
+        d["priority"] = json!(25);
+        d["tags"] = json!(flare_tag.into_iter().collect::<Vec<_>>());
+        d
+    } else {
+        present.clone()
+    };
+    let name = body["name"].as_str().unwrap_or("site").to_string();
+    let was_on = !adding && present["enable"].as_bool().unwrap_or(false);
+    if let Some(tag) = flare_tag
+        && let Some(tags) = body["tags"].as_array_mut()
+        && !tags.iter().any(|t| t.as_i64() == Some(tag))
+    {
+        tags.push(json!(tag));
+    }
+
+    // Sites move between mirror addresses: try the current address first,
+    // then each other address that Prowlarr lists, until one answers.
+    let base_field = body["fields"]
+        .as_array()
+        .and_then(|fields| fields.iter().position(|f| f["name"] == "baseUrl"));
+    let current = base_field
+        .and_then(|i| body["fields"][i]["value"].as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let mut mirrors: Vec<String> = current.iter().cloned().collect();
+    let listed = def
+        .as_ref()
+        .and_then(|d| d["indexerUrls"].as_array())
+        .or_else(|| body["indexerUrls"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    for m in listed.iter().filter_map(Value::as_str) {
+        if !mirrors
+            .iter()
+            .any(|x| x.trim_end_matches('/') == m.trim_end_matches('/'))
+        {
+            mirrors.push(m.to_string());
+        }
+    }
+    let mirrors: Vec<Option<String>> = if base_field.is_none() || mirrors.is_empty() {
+        vec![None]
+    } else {
+        mirrors.into_iter().map(Some).collect()
+    };
+
+    let started = Instant::now();
+    let mut last = String::new();
+    let of = mirrors.len();
+    for (n, mirror) in mirrors.iter().enumerate() {
+        if n > 0 && started.elapsed() > SITE_LIMIT {
+            break;
+        }
+        if let (Some(i), Some(m)) = (base_field, mirror) {
+            body["fields"][i]["value"] = json!(m);
+        }
+        site(
+            &name,
+            SiteState::Checking {
+                address: mirror
+                    .as_deref()
+                    .map(|m| m.trim_end_matches('/').to_string())
+                    .unwrap_or_default(),
+                attempt: n + 1,
+                of,
+            },
+        );
+        body["enable"] = json!(true);
+        // Prowlarr tests an enabled site before it saves it.
+        let result = if adding {
+            send(reqwest::Method::POST, "indexer?forceSave=true", &body)
+        } else {
+            let id = body["id"].as_i64().unwrap_or_default();
+            send(
+                reqwest::Method::PUT,
+                &format!("indexer/{id}?forceSave=true"),
+                &body,
+            )
+        };
+        match result {
+            Ok(_) => {
+                site(
+                    &name,
+                    if adding {
+                        SiteState::Added
+                    } else if was_on {
+                        SiteState::Working
+                    } else {
+                        SiteState::TurnedOn
+                    },
+                );
+                return if adding {
+                    Outcome::Added(name)
+                } else {
+                    Outcome::Working(name)
+                };
+            }
+            Err(e) => last = format!("{e:#}"),
+        }
+    }
+    let reason = short_reason(&last);
+    if !adding {
+        // Turn the site off, with its first address, so that searches do
+        // not wait for it. The next check tests it again.
+        let mut off = present.clone();
+        off["enable"] = json!(false);
+        let id = off["id"].as_i64().unwrap_or_default();
+        let _ = send(
+            reqwest::Method::PUT,
+            &format!("indexer/{id}?forceSave=true"),
+            &off,
+        );
+    }
+    site(
+        &name,
+        if adding {
+            SiteState::Failed {
+                reason: reason.clone(),
+            }
+        } else {
+            SiteState::TurnedOff {
+                reason: reason.clone(),
+            }
+        },
+    );
+    Outcome::Failed(format!("{name}: {reason}"))
 }
 
 /// A short reason for a failed site test. Prowlarr's own text is long and
@@ -916,5 +1112,62 @@ fn short_reason(text: &str) -> String {
     } else {
         let first = text.split(". ").next().unwrap_or(text);
         first.chars().take(160).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(protocol: &str, privacy: &str, language: &str, cats: &[i64]) -> Value {
+        json!({
+            "protocol": protocol,
+            "privacy": privacy,
+            "language": language,
+            "capabilities": {
+                "categories": cats.iter().map(|c| json!({ "id": c })).collect::<Vec<_>>()
+            }
+        })
+    }
+
+    #[test]
+    fn wants_public_english_sites_with_console_and_pc_games() {
+        assert!(wanted_definition(&def(
+            "torrent",
+            "public",
+            "en-US",
+            &[1000, 2000, 4000]
+        )));
+        // Console only, PC only, private, other language, usenet.
+        assert!(!wanted_definition(&def(
+            "torrent",
+            "public",
+            "en-US",
+            &[1000]
+        )));
+        assert!(!wanted_definition(&def(
+            "torrent",
+            "public",
+            "en-US",
+            &[4000]
+        )));
+        assert!(!wanted_definition(&def(
+            "torrent",
+            "private",
+            "en-US",
+            &[1000, 4000]
+        )));
+        assert!(!wanted_definition(&def(
+            "torrent",
+            "public",
+            "ru-RU",
+            &[1000, 4000]
+        )));
+        assert!(!wanted_definition(&def(
+            "usenet",
+            "public",
+            "en-US",
+            &[1000, 4000]
+        )));
     }
 }

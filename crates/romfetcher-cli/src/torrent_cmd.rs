@@ -228,7 +228,42 @@ pub fn get(
     Ok(())
 }
 
-/// `prowlarr setup|connect|status|start|stop`.
+/// Print one setup event for a person.
+fn print_event(event: SetupEvent, shown: &std::sync::Mutex<u64>) {
+    match event {
+        SetupEvent::Begin { step, text } => eprintln!("{}: {text}", step.title()),
+        SetupEvent::Bytes { done, total, .. } => {
+            let mut shown = shown.lock().unwrap();
+            if done >= *shown + 25_000_000 || Some(done) == total {
+                *shown = done;
+                eprintln!(
+                    "  {} / {} MB",
+                    done / 1_000_000,
+                    total.map_or("?".into(), |t| (t / 1_000_000).to_string())
+                );
+            }
+        }
+        SetupEvent::End { step, ok, text } => {
+            *shown.lock().unwrap() = 0;
+            let mark = if ok { "done" } else { "skipped" };
+            eprintln!("{} ({mark}): {text}", step.title())
+        }
+        SetupEvent::Site { name, state } => match state {
+            SiteState::Checking {
+                address,
+                attempt,
+                of,
+            } => eprintln!("  {name}: testing {address} ({attempt} of {of})"),
+            SiteState::Added => eprintln!("  {name}: added"),
+            SiteState::Working => eprintln!("  {name}: works"),
+            SiteState::TurnedOn => eprintln!("  {name}: works again, turned on"),
+            SiteState::TurnedOff { reason } => eprintln!("  {name}: turned off. {reason}"),
+            SiteState::Failed { reason } => eprintln!("  {name}: not added. {reason}"),
+        },
+    }
+}
+
+/// `prowlarr setup|check-sites|connect|status|start|stop`.
 pub fn prowlarr(
     sub: &str,
     rest: &[String],
@@ -242,39 +277,8 @@ pub fn prowlarr(
         "setup" | "install" => {
             let shown = std::sync::Mutex::new(0u64);
             let report = managed::install(paths, settings, flaresolverr, &|event| {
-                if json {
-                    return;
-                }
-                match event {
-                    SetupEvent::Begin { step, text } => eprintln!("{}: {text}", step.title()),
-                    SetupEvent::Bytes { done, total, .. } => {
-                        let mut shown = shown.lock().unwrap();
-                        if done >= *shown + 25_000_000 || Some(done) == total {
-                            *shown = done;
-                            eprintln!(
-                                "  {} / {} MB",
-                                done / 1_000_000,
-                                total.map_or("?".into(), |t| (t / 1_000_000).to_string())
-                            );
-                        }
-                    }
-                    SetupEvent::End { step, ok, text } => {
-                        *shown.lock().unwrap() = 0;
-                        let mark = if ok { "done" } else { "skipped" };
-                        eprintln!("{} ({mark}): {text}", step.title())
-                    }
-                    SetupEvent::Site { name, state } => match state {
-                        SiteState::Checking {
-                            address,
-                            attempt,
-                            of,
-                        } => {
-                            eprintln!("  {name}: testing {address} ({attempt} of {of})")
-                        }
-                        SiteState::Added => eprintln!("  {name}: added"),
-                        SiteState::Present => eprintln!("  {name}: already added"),
-                        SiteState::Failed { reason } => eprintln!("  {name}: not added. {reason}"),
-                    },
+                if !json {
+                    print_event(event, &shown)
                 }
             })?;
             settings.save(&paths.settings_file)?;
@@ -290,6 +294,23 @@ pub fn prowlarr(
                     println!("indexer not added: {f}");
                 }
                 println!("Open {} in a browser to add more indexers.", report.url);
+            }
+            Ok(())
+        }
+        "check-sites" | "sites" => {
+            let shown = std::sync::Mutex::new(0u64);
+            let report = managed::check_sites(paths, settings, &|event| {
+                if !json {
+                    print_event(event, &shown)
+                }
+            })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                for f in &report.failed {
+                    println!("off: {f}");
+                }
+                println!("{}", report.summary());
             }
             Ok(())
         }

@@ -42,6 +42,9 @@ USAGE:
   romfetcher-cli prowlarr setup [--no-flaresolverr]
       install and start a Prowlarr (with FlareSolverr) on this computer, with
       public torrent indexers
+  romfetcher-cli prowlarr check-sites
+      add new public sites, turn off sites that do not answer and turn on
+      again sites that answer
   romfetcher-cli prowlarr connect <url> --key KEY    use your own Prowlarr
   romfetcher-cli prowlarr [status|start|stop]
 
@@ -112,7 +115,11 @@ fn main() {
     let result = run();
     // Stop the Prowlarr and FlareSolverr that this run started, unless the
     // user asked for them (`prowlarr setup` or `prowlarr start`).
-    let keep = std::env::args().nth(1).is_some_and(|c| c == "prowlarr");
+    let mut args = std::env::args().skip(1);
+    let keep = args.next().is_some_and(|c| c == "prowlarr")
+        && args
+            .next()
+            .is_some_and(|s| matches!(s.as_str(), "setup" | "install" | "start"));
     if managed::started_here() && !keep {
         managed::stop(&AppPaths::standard());
     }
