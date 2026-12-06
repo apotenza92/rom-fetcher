@@ -19,7 +19,11 @@ use serde_json::{Value, json};
 use crate::settings::{AppPaths, ProwlarrSettings, Settings};
 use crate::sources::prowlarr::Prowlarr;
 
-pub const PORT: u16 = 9697;
+/// Not Prowlarr's default port (9697), so that ROMFetcher's Prowlarr and a
+/// Prowlarr that the user runs do not collide.
+pub const PORT: u16 = 19697;
+/// The port of ROMFetcher 0.0.1 test builds. Settings with it move to `PORT`.
+pub const OLD_PORT: u16 = 9697;
 pub const FLARESOLVERR_PORT: u16 = 8192;
 
 /// The time between two automatic site checks.
@@ -499,8 +503,12 @@ fn start(l: &Layout, settings: &Settings) -> anyhow::Result<()> {
     if !exe.exists() {
         anyhow::bail!("Prowlarr is not installed; run `romfetcher-cli prowlarr setup`");
     }
+    set_config_port(&l.data);
     let mut cmd = Command::new(&exe);
+    // Prowlarr stops when another Prowlarr runs, for example one that the
+    // user installed. `-nosingleinstancecheck` lets both run.
     cmd.arg("-nobrowser")
+        .arg("-nosingleinstancecheck")
         .arg(format!("-data={}", native(&l.data)));
     // Prowlarr (.NET) stops at start when the ICU library is missing, which
     // is the case on some small Linux systems. Invariant mode needs no ICU.
@@ -896,13 +904,32 @@ fn read_api_key(data: &Path) -> Option<String> {
     (!key.is_empty()).then(|| key.to_string())
 }
 
+/// Make the port in config.xml equal to `PORT` (installs from before the
+/// port change used 9697).
+fn set_config_port(data: &Path) {
+    let file = data.join("config.xml");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let Some(start) = text.find("<Port>").map(|i| i + "<Port>".len()) else {
+        return;
+    };
+    let Some(end) = text[start..].find("</Port>").map(|i| i + start) else {
+        return;
+    };
+    if text[start..end].trim() != PORT.to_string() {
+        let fixed = format!("{}{PORT}{}", &text[..start], &text[end..]);
+        let _ = std::fs::write(&file, fixed);
+    }
+}
+
 fn write_config(data: &Path, key: &str) -> anyhow::Result<()> {
     std::fs::create_dir_all(data)?;
     let xml = format!(
         "<Config>
   <BindAddress>127.0.0.1</BindAddress>
   <Port>{PORT}</Port>
-  <SslPort>6697</SslPort>
+  <SslPort>16697</SslPort>
   <EnableSsl>False</EnableSsl>
   <LaunchBrowser>False</LaunchBrowser>
   <ApiKey>{key}</ApiKey>

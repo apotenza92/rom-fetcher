@@ -39,7 +39,7 @@ pub struct Settings {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProwlarrSettings {
-    /// The base URL, for example `http://127.0.0.1:9697` or
+    /// The base URL, for example `http://127.0.0.1:19697` or
     /// `https://search.example.com`.
     pub url: String,
     pub api_key: String,
@@ -222,8 +222,16 @@ impl Settings {
 
     pub fn load(path: &Path) -> anyhow::Result<Settings> {
         match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("could not read settings from {}", path.display())),
+            Ok(text) => {
+                let mut settings: Settings = serde_json::from_str(&text)
+                    .with_context(|| format!("could not read settings from {}", path.display()))?;
+                // ROMFetcher's own Prowlarr moved from port 9697 to 19697.
+                let old = format!("http://127.0.0.1:{}", crate::managed::OLD_PORT);
+                if settings.prowlarr.managed && settings.prowlarr.url.trim_end_matches('/') == old {
+                    settings.prowlarr.url = format!("http://127.0.0.1:{}", crate::managed::PORT);
+                }
+                Ok(settings)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(e) => Err(e).with_context(|| format!("could not open {}", path.display())),
         }

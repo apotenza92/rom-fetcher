@@ -292,6 +292,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The window test started a Prowlarr. Wait until it has stopped.
+          for i in $(seq 30); do
+            (exec 3<>/dev/tcp/127.0.0.1/19697) 2>/dev/null || break
+            if [ "$i" = 30 ]; then echo "the Prowlarr of the window test did not stop"; exit 1; fi
+            sleep 1
+          done
           cli="$(find app -name 'romfetcher-cli*' -type f | head -1)"
           chmod +x "$cli" || true
           "$cli" --version

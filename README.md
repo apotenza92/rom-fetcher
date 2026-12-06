@@ -91,8 +91,9 @@ it stays off.) ROMFetcher does these steps:
 2. On Windows and Linux x64, it downloads FlareSolverr in the same way (about 380 MB). FlareSolverr gets past
    Cloudflare checks. FlareSolverr has no macOS program, so on macOS the indexers behind those checks
    (1337x, LimeTorrents) are left out.
-3. It starts both programs on 127.0.0.1 only (Prowlarr on port 9697, FlareSolverr on port 8192), and adds
-   each indexer that Prowlarr lists as torrent, public, English (en-US), with both the Console and PC
+3. It starts both programs on 127.0.0.1 only: Prowlarr on port 19697 and FlareSolverr on port 8192.
+   These are not the default ports of the two programs, so a Prowlarr or FlareSolverr that you run
+   already does not collide. Then it adds each indexer that Prowlarr lists as torrent, public, English (en-US), with both the Console and PC
    categories. Examples are 1337x, Knaben, The Pirate Bay, LimeTorrents, kickasstorrents and Uindex.
    Prowlarr tests each site before it is added.
 4. It starts them again when needed, and stops them when the window closes.
@@ -101,7 +102,7 @@ it stays off.) ROMFetcher does these steps:
    Click "Check now" in "Torrent settings", or run `romfetcher-cli prowlarr check-sites`, to check now.
 
 Nothing outside ROMFetcher's folder is changed, and ROMFetcher needs no Docker and no server. Open
-http://127.0.0.1:9697 while the programs run to add more indexers.
+http://127.0.0.1:19697 while the programs run to add more indexers.
 
 Torrent titles are cleaned (`Super.Mario.3D.World.USA.WiiU-PoWeRUp` gives `Super Mario 3D World`), each gets
 a platform, packs (full sets) are marked, and equal torrents from different indexers become one row.
