@@ -878,7 +878,14 @@ fn install_flaresolverr(l: &Layout, on: &(dyn Fn(SetupEvent) + Sync)) -> String 
                 ok: true,
                 text,
             });
-            format!("FlareSolverr program (port {FLARESOLVERR_PORT})")
+            match kind {
+                FlareKind::Program(_) => {
+                    format!("FlareSolverr program (port {FLARESOLVERR_PORT})")
+                }
+                FlareKind::Source(_) => format!(
+                    "FlareSolverr from its source, with Chrome for Testing (port {FLARESOLVERR_PORT})"
+                ),
+            }
         }
         Ok(_) => "not installed: the FlareSolverr download had an unexpected layout".into(),
         Err(e) => format!("not installed: {e:#}"),
