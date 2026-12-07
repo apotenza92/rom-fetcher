@@ -11,7 +11,7 @@
   its Prowlarr, FlareSolverr and FlareSolverr's Chrome for Testing. Earlier on macOS, Prowlarr and
   FlareSolverr did not stop, because they got a blocked stop signal from the app. A program that
   does not stop in 5 seconds is now forced to stop.
-- A new app icon: a Nintendo 64 style cartridge with a magnifying glass.
+- A new app icon: a Nintendo 64 style cartridge, traced from a real one, with a 1990s N64 style "ROM FETCHER" sticker.
 - On macOS 26, the app icon fills the whole icon shape. Earlier, macOS put it small on a grey tile.
 
 ## 0.0.1
