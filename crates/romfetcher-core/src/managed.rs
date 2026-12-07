@@ -637,22 +637,70 @@ fn port_answers(port: u16) -> bool {
 /// Stop the managed processes.
 pub fn stop(paths: &AppPaths) {
     let l = layout(paths);
+    let mut pids = Vec::new();
     for name in ["prowlarr.pid", "flaresolverr.pid"] {
         let file = l.root.join(name);
-        if let Ok(pid) = std::fs::read_to_string(&file) {
-            let pid = pid.trim();
-            if !pid.is_empty() {
-                #[cfg(windows)]
-                let _ = Command::new("taskkill")
-                    .args(["/PID", pid, "/T", "/F"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                #[cfg(not(windows))]
-                let _ = Command::new("kill").arg(pid).status();
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                pids.push(pid);
             }
             let _ = std::fs::remove_file(file);
         }
+    }
+    #[cfg(windows)]
+    for pid in pids {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    unix_stop(&l.root, &pids);
+}
+
+/// Stop each process and its process group (FlareSolverr's Chrome too).
+/// Prowlarr can ignore SIGTERM on macOS, so a process that still runs after
+/// 5 seconds gets SIGKILL. A process whose command line does not name
+/// ROMFetcher's folder is not ROMFetcher's (its number was used again) and
+/// is not touched.
+#[cfg(unix)]
+fn unix_stop(root: &Path, pids: &[u32]) {
+    let root = root.to_string_lossy().into_owned();
+    let ours: Vec<libc::pid_t> = pids
+        .iter()
+        .filter(|pid| {
+            Command::new("ps")
+                .args(["-p", &pid.to_string(), "-o", "command="])
+                .output()
+                .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&root))
+        })
+        .filter_map(|pid| libc::pid_t::try_from(*pid).ok())
+        .collect();
+    // Each program runs in its own process group, whose number is its pid.
+    let signal_all = |signal| {
+        for &pid in &ours {
+            unsafe {
+                if libc::kill(-pid, signal) != 0 {
+                    libc::kill(pid, signal);
+                }
+            }
+        }
+    };
+    let running = |pid: libc::pid_t| unsafe {
+        // Collect the exit status of a child of this process; else it stays
+        // as a zombie, which kill(pid, 0) still finds.
+        let mut status = 0;
+        libc::waitpid(pid, &mut status, libc::WNOHANG);
+        libc::kill(pid, 0) == 0
+    };
+    signal_all(libc::SIGTERM);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ours.iter().any(|&pid| running(pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if ours.iter().any(|&pid| running(pid)) {
+        signal_all(libc::SIGKILL);
     }
 }
 

@@ -1911,10 +1911,9 @@ actions!(romfetcher, [Quit, HideApp, HideOthers, ShowAll]);
 /// The menu bar and its keys. macOS shows the menus. On Windows and Linux,
 /// the keys work and the menus are not visible.
 fn set_up_menus(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| {
-        managed::stop(&AppPaths::standard());
-        cx.quit();
-    });
+    // cx.quit() runs the `on_app_quit` handler in main(), which stops
+    // ROMFetcher's Prowlarr and FlareSolverr.
+    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
@@ -1952,10 +1951,16 @@ fn main() {
         gpui_component::init(cx);
         Theme::sync_system_appearance(None, cx);
         set_up_menus(cx);
-        // Stop ROMFetcher's own Prowlarr and FlareSolverr with the window.
+        // Stop ROMFetcher's own Prowlarr and FlareSolverr when the app
+        // quits in any way: the menu, Cmd+Q, the Dock, AppleScript or a
+        // log out. The window close quits the app.
+        cx.on_app_quit(|_| {
+            managed::stop(&AppPaths::standard());
+            async {}
+        })
+        .detach();
         cx.on_window_closed(|cx, id| {
             if MAIN_WINDOW.get() == Some(&id) || cx.windows().is_empty() {
-                managed::stop(&AppPaths::standard());
                 cx.quit();
             }
         })

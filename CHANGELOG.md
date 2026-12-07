@@ -5,6 +5,9 @@
 - FlareSolverr works on macOS. FlareSolverr has no macOS program, so ROMFetcher runs it from its
   Python source with Chrome for Testing, in ROMFetcher's own folder. Vimm's Lair downloads and the
   torrent sites behind Cloudflare checks now work on macOS too.
+- When the app quits in any way (the menu, Cmd+Q, the Dock, AppleScript or a log out), it stops
+  its Prowlarr and FlareSolverr. On macOS, Prowlarr can ignore a normal stop, so after 5 seconds
+  ROMFetcher forces it to stop.
 - A new app icon: a Nintendo 64 style cartridge with a magnifying glass.
 - On macOS 26, the app icon fills the whole icon shape. Earlier, macOS put it small on a grey tile.
 
