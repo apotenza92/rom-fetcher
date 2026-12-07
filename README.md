@@ -89,8 +89,10 @@ them. Each tab has its own row of filters and sort orders below the tabs.
 - **ROM & ISO Sites:** each game row shows the best version for your region and has a **Download**
   button.
 - **Torrents:** the results from the public torrent sites. When the ROM and ISO sites find nothing,
-  ROMFetcher searches the torrent sites and opens this tab. **Torrent settings** is at the right end
-  of this tab's filter row.
+  ROMFetcher searches the torrent sites and opens this tab. When torrent search is off, the tab has
+  a **Turn on** button and shows the setup steps. When it is on, the right end of the filter row has
+  **Site check** (the daily site check, with **Check now**), **Manage sites** (opens Prowlarr) and
+  **Turn off**.
 - **Download button** (an arrow into a tray, at the right of **Search**): it shows how many downloads
   run or wait, and opens the Downloads page in place of the tabs. Click it again, or search, to go
   back. The page shows the download location with **Change** and **Open**, and the download queue. A
@@ -126,7 +128,7 @@ it stays off.) ROMFetcher does these steps:
 4. It starts them again when needed, and stops them when the window closes.
 5. Once a day, it checks the sites again. It adds new sites that match, turns off sites that do not
    answer, and turns on again sites that answer. A site that moved gets a mirror address that answers.
-   Click "Check now" in "Torrent settings", or run `romfetcher-cli prowlarr check-sites`, to check now.
+   Click "Check now" in "Site check" on the Torrents tab, or run `romfetcher-cli prowlarr check-sites`, to check now.
 
 Nothing outside ROMFetcher's folder is changed, and ROMFetcher needs no Docker and no server. Open
 http://127.0.0.1:19697 while the programs run to add more indexers.

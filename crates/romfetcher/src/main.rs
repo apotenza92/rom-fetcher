@@ -31,7 +31,7 @@ use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
-use setup::{SetupState, SharedSetup, TorrentPanel};
+use setup::{SetupState, SharedSetup, SitesPanel};
 
 /// The main window. When it closes, the app stops.
 static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
@@ -156,11 +156,11 @@ struct MainView {
     setup: Option<SharedSetup>,
     /// The site check that runs now, or the last one.
     sites_check: Option<SharedSetup>,
-    /// The "Torrent settings" popup is open.
-    torrents_open: bool,
+    /// The "Site check" popup is open.
+    sites_open: bool,
     /// The ROM & ISO sites found nothing, so the torrent sites were searched.
     auto_torrents: bool,
-    torrent_panel: Option<Entity<TorrentPanel>>,
+    sites_panel: Option<Entity<SitesPanel>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -256,9 +256,9 @@ impl MainView {
             queue,
             setup: None,
             sites_check: None,
-            torrents_open: false,
+            sites_open: false,
             auto_torrents: false,
-            torrent_panel: None,
+            sites_panel: None,
             ticking: false,
             _subscriptions: vec![subscription],
         }
@@ -628,12 +628,12 @@ impl MainView {
         .detach();
     }
 
-    /// Open or close the "Torrent settings" popup.
-    fn show_torrent_settings(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.torrents_open = open;
-        self.torrent_panel = if open {
+    /// Open or close the "Site check" popup.
+    fn show_site_check(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.sites_open = open;
+        self.sites_panel = if open {
             let me = cx.weak_entity();
-            Some(cx.new(|cx| TorrentPanel::new(me, cx)))
+            Some(cx.new(|cx| SitesPanel::new(me, cx)))
         } else {
             None
         };
@@ -1566,10 +1566,10 @@ impl Render for MainView {
         let dialog_layer = Root::render_dialog_layer(window, cx);
         let muted = theme.muted_foreground;
         let torrents_on = self.torrents_on();
-        // Every control in the filter row is the same small
-        // ghost button.
+        // Every control in the filter row is the same small outlined
+        // button, which floats in the centre below the tabs.
         let bar_button =
-            |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
+            |id: &'static str, label: String| Button::new(id).label(label).small().outline();
         let note = |text: String| div().p_8().text_color(muted).child(text);
 
         let mut list = v_flex().flex_none();
@@ -1632,31 +1632,38 @@ impl Render for MainView {
                 list = list.children(rows);
             }
             ResultsTab::Torrents if !torrents_on => {
-                list = list.child(
-                    v_flex()
-                        .p_8()
-                        .gap_3()
-                        .items_start()
-                        .child(div().text_color(muted).child(if self.setup_running() {
-                            "ROMFetcher sets up torrent search. The first time, this takes a \
-                             few minutes."
-                        } else {
-                            "Torrent search is off."
-                        }))
-                        .child(
-                            Button::new("torrents-setup")
-                                .label(if self.setup_running() {
-                                    "Show the progress"
-                                } else {
-                                    "Torrent settings"
-                                })
-                                .small()
-                                .outline()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_torrent_settings(true, cx)
-                                })),
-                        ),
-                );
+                // Torrent search is off, or its setup runs. The tab shows
+                // what torrent search is, and the setup steps.
+                let running = self.setup_running();
+                let mut body = v_flex()
+                    .p_8()
+                    .gap_3()
+                    .items_start()
+                    .child(div().text_sm().text_color(muted).child(
+                        "Torrent results come from public torrent sites. At its first start, \
+                         ROMFetcher installs Prowlarr and FlareSolverr in its own folder. \
+                         FlareSolverr also passes the human check of Vimm's Lair. They run only \
+                         while ROMFetcher is open.",
+                    ))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(if running {
+                        "Setting up torrent search\u{2026} The first time, this takes a few \
+                         minutes."
+                    } else {
+                        "Torrent search is off."
+                    }));
+                if !running {
+                    body = body.child(
+                        Button::new("torrents-on")
+                            .label("Turn on")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.turn_on_torrents(cx))),
+                    );
+                }
+                if let Some(state) = &self.setup {
+                    body = body.child(div().pt_2().child(setup::render_log(state, &theme)));
+                }
+                list = list.child(body);
             }
             ResultsTab::Torrents if !self.torrents_searched => {
                 list = list.child(if self.search_id == 0 {
@@ -1758,24 +1765,20 @@ impl Render for MainView {
             .child(Tab::new().label(sites_label))
             .child(Tab::new().label(torrents_label));
 
-        let torrent_settings = Popover::new("torrent-settings-popup")
+        let site_check = Popover::new("site-check-popup")
             .anchor(Anchor::TopRight)
-            .open(self.torrents_open)
-            .on_open_change(
-                cx.listener(|this, open: &bool, _, cx| this.show_torrent_settings(*open, cx)),
-            )
+            .open(self.sites_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| this.show_site_check(*open, cx)))
             .trigger(bar_button(
-                "torrent-settings",
-                if self.setup_running() {
-                    "Torrent settings (setting up\u{2026})".into()
-                } else if self.sites_check_running() {
-                    "Torrent settings (checking sites\u{2026})".into()
+                "site-check",
+                if self.sites_check_running() {
+                    "Site check (checking\u{2026})".into()
                 } else {
-                    "Torrent settings".into()
+                    "Site check".into()
                 },
             ))
             .w(px(540.))
-            .children(self.torrent_panel.clone());
+            .children(self.sites_panel.clone());
         // Filters and sort for the open tab.
         let me = cx.entity();
         let platforms = self.result_platforms();
@@ -1810,7 +1813,10 @@ impl Render for MainView {
                 },
             )
         };
-        let mut filters = h_flex().flex_1().gap_1().child(platform_menu);
+        let mut filters = h_flex().gap_2().child(platform_menu);
+        // The right end of the filter row. It holds the torrent search
+        // controls on the Torrents tab, and it is empty on the other tab.
+        let mut right_end = h_flex().flex_1().justify_end().gap_2();
         match self.tab {
             ResultsTab::Sites => {
                 let regions = self.result_regions();
@@ -1913,9 +1919,21 @@ impl Render for MainView {
                         },
                     ),
                 );
-                // The torrent settings belong to the Torrents tab only, at
-                // the right end of its row.
-                filters = filters.child(div().flex_1()).child(torrent_settings);
+                // The torrent search controls belong to the Torrents tab
+                // only, at the right end of its row.
+                if torrents_on {
+                    if self.settings.prowlarr.managed {
+                        right_end = right_end.child(site_check);
+                    }
+                    right_end = right_end
+                        .child(
+                            bar_button("manage-sites", "Manage sites".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_prowlarr(cx))),
+                        )
+                        .child(bar_button("torrents-off", "Turn off".into()).on_click(
+                            cx.listener(|this, _, _, cx| this.set_torrents_enabled(false, cx)),
+                        ));
+                }
             }
         }
 
@@ -1942,13 +1960,17 @@ impl Render for MainView {
                     // The filters of the open tab, on their own row below
                     // the tabs, so that they clearly belong to that tab.
                     .child(
+                        // Two equal ends keep the filters in the centre of
+                        // the window.
                         h_flex()
-                            .px_3()
-                            .py_1()
-                            .bg(theme.secondary)
+                            .gap_2()
+                            .px_4()
+                            .pb_2()
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(filters),
+                            .child(div().flex_1())
+                            .child(filters)
+                            .child(right_end),
                     )
                     .child(
                         div().flex_1().min_h_0().child(

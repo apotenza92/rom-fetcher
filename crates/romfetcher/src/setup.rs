@@ -8,12 +8,11 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::Disableable as _;
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::progress::Progress;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex};
-use romfetcher_core::SourceId;
 use romfetcher_core::managed::{SetupEvent, SiteState, Step};
 
 use crate::MainView;
@@ -112,16 +111,32 @@ impl SetupState {
     }
 }
 
-/// The content of the "Torrent settings" popup: turn torrent search on or
-/// off, see the setup while it runs, and check the sites.
-pub struct TorrentPanel {
+/// The steps of a setup or a site check, with the result at the end.
+pub fn render_log(state: &SharedSetup, theme: &Theme) -> Div {
+    let st = state.lock().unwrap();
+    let mut steps = render_steps(&st, theme);
+    if let Some(outcome) = &st.outcome {
+        let (text, color) = match outcome {
+            Ok(t) => (t.clone(), theme.success),
+            Err(e) => (format!("Failed: {e}"), theme.danger),
+        };
+        if !text.is_empty() {
+            steps = steps.child(div().text_sm().text_color(color).child(text));
+        }
+    }
+    steps
+}
+
+/// The content of the "Site check" popup: what the daily site check does,
+/// a button to check now, and the result of the last check.
+pub struct SitesPanel {
     main: WeakEntity<MainView>,
     _poll: Task<()>,
 }
 
-impl TorrentPanel {
+impl SitesPanel {
     pub fn new(main: WeakEntity<MainView>, cx: &mut Context<Self>) -> Self {
-        // The setup runs on another thread: redraw a few times each second.
+        // The check runs on another thread: redraw a few times each second.
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -132,102 +147,37 @@ impl TorrentPanel {
                 }
             }
         });
-        TorrentPanel { main, _poll: poll }
+        SitesPanel { main, _poll: poll }
     }
 }
 
-impl Render for TorrentPanel {
+impl Render for SitesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let Some(main) = self.main.upgrade() else {
             return div().into_any_element();
         };
-        let (setup, sites_check, installed, enabled, managed) = {
+        let (setup, sites_check) = {
             let m = main.read(cx);
-            (
-                m.setup.clone(),
-                m.sites_check.clone(),
-                m.settings.prowlarr.configured(),
-                m.settings.source_enabled(SourceId::Prowlarr),
-                m.settings.prowlarr.managed,
-            )
+            (m.setup.clone(), m.sites_check.clone())
         };
-        let running = setup.as_ref().is_some_and(|s| s.lock().unwrap().running());
-        let on = installed && enabled && !running;
-
-        let (state, color) = if running {
-            ("Setting up torrent search\u{2026}", theme.foreground)
-        } else if on {
-            ("Torrent search is on.", theme.success)
-        } else {
-            ("Torrent search is off.", theme.foreground)
-        };
-        let mut actions = h_flex().gap_2();
-        if on {
-            let m = main.clone();
-            actions = actions
-                .child(
-                    Button::new("torrents-off")
-                        .label("Turn off")
-                        .small()
-                        .outline()
-                        .on_click(move |_, _, cx| {
-                            m.update(cx, |m, cx| m.set_torrents_enabled(false, cx))
-                        }),
-                )
-                .child({
-                    let m = main.clone();
-                    Button::new("torrents-sites")
-                        .label("Manage sites")
-                        .small()
-                        .ghost()
-                        .on_click(move |_, _, cx| m.update(cx, |m, cx| m.open_prowlarr(cx)))
-                });
-        } else if !running {
-            let m = main.clone();
-            actions = actions.child(
-                Button::new("torrents-on")
-                    .label("Turn on")
-                    .small()
-                    .primary()
-                    .on_click(move |_, _, cx| m.update(cx, |m, cx| m.turn_on_torrents(cx))),
-            );
-        }
-
-        // The setup of this session. When torrent search is on, the last
-        // site check replaces it.
-        let shown = if on && !running {
-            sites_check.clone().or(setup.clone())
-        } else {
-            setup.clone()
-        };
-        let steps = shown.as_ref().map(|s| {
-            let st = s.lock().unwrap();
-            let mut steps = render_steps(&st, &theme);
-            if let Some(outcome) = &st.outcome {
-                let (text, color) = match outcome {
-                    Ok(t) => (t.clone(), theme.success),
-                    Err(e) => (format!("Failed: {e}"), theme.danger),
-                };
-                if !text.is_empty() {
-                    steps = steps.child(div().text_sm().text_color(color).child(text));
-                }
-            }
-            div()
-                .id("setup-steps")
-                .max_h(px(380.))
-                .overflow_y_scrollbar()
-                .child(div().pt_2().child(steps))
-        });
-
-        // Site checks: only for the Prowlarr that ROMFetcher runs.
         let checking = sites_check
             .as_ref()
             .is_some_and(|s| s.lock().unwrap().running());
-        let sites_row =
-            (on && managed).then(|| {
-                let m = main.clone();
+        // The last site check. Before the first check, the setup of this
+        // session.
+        let log = sites_check.or(setup).map(|s| {
+            div()
+                .id("sites-log")
+                .max_h(px(380.))
+                .overflow_y_scrollbar()
+                .child(div().pt_2().child(render_log(&s, &theme)))
+        });
+        let m = main.clone();
+        v_flex()
+            .gap_3()
+            .child(
                 h_flex()
                     .items_start()
                     .gap_3()
@@ -246,38 +196,9 @@ impl Render for TorrentPanel {
                             .outline()
                             .disabled(checking)
                             .on_click(move |_, _, cx| m.update(cx, |m, cx| m.check_sites(cx))),
-                    )
-            });
-
-        v_flex()
-            .gap_3()
-            .child(div().text_sm().text_color(muted).child(
-                "Torrent results come from public torrent sites. At its first start, ROMFetcher \
-                 installs Prowlarr and FlareSolverr in its own folder. FlareSolverr also \
-                 passes the human check of Vimm's Lair. They run only while ROMFetcher is open.",
-            ))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color)
-                            .child(state),
-                    )
-                    .child(actions),
+                    ),
             )
-            .children(sites_row)
-            .when(running, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("You can close this. The setup continues."),
-                )
-            })
-            .children(steps)
+            .children(log)
             .into_any_element()
     }
 }
