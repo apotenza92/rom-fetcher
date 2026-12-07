@@ -185,7 +185,44 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
 
 import utils
+import undetected_chromedriver
+from undetected_chromedriver import dprocess
 from undetected_chromedriver.patcher import Patcher
+
+
+def start_detached(executable, *args):
+    # undetected-chromedriver gives Chrome stdout and stderr pipes, and closes
+    # them at once. Chrome on macOS writes to stderr at start, before it
+    # ignores SIGPIPE, so it stops. Here a shell starts Chrome in the
+    # background with no pipes. Chrome then gets a new parent and leaves no
+    # zombie process.
+    out = subprocess.run(
+        ["/bin/sh", "-c", '"$@" </dev/null >/dev/null 2>&1 & echo $!', "sh", executable, *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        start_new_session=True,
+    )
+    pid = int(out.stdout.strip())
+    dprocess.REGISTERED.append(pid)
+    return pid
+
+
+undetected_chromedriver.start_detached = start_detached
+
+
+class ChromeOptions(undetected_chromedriver.ChromeOptions):
+    # With the "normal" strategy, ChromeDriver sometimes waits for ad frames
+    # long after the page is complete, and the request times out. "eager"
+    # returns when the page's HTML is ready. FlareSolverr then waits for a
+    # Cloudflare check with its own polls.
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.page_load_strategy = "eager"
+
+
+undetected_chromedriver.ChromeOptions = ChromeOptions
 
 Patcher.data_path = os.environ["ROMFETCHER_UC_DATA"]
 os.makedirs(Patcher.data_path, exist_ok=True)
