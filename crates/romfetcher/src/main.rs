@@ -26,6 +26,7 @@ use gpui_component::{
     ActiveTheme as _, Disableable as _, Root, Sizable as _, Theme, h_flex, v_flex,
 };
 use romfetcher_core::managed;
+use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
@@ -34,6 +35,11 @@ use setup::{SetupState, SharedSetup, TorrentPanel};
 
 /// The main window. When it closes, the app stops.
 static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
+
+/// An update that is ready and waits for the app to stop.
+static PREPARED_UPDATE: Mutex<Option<Prepared>> = Mutex::new(None);
+/// How often the app checks for a new release.
+const UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// The rows that a tab shows first. Scrolling near the end shows more.
 const PAGE: usize = 16;
@@ -1945,7 +1951,66 @@ fn set_up_menus(cx: &mut App) {
     ]);
 }
 
+/// Silent updates. The app checks for a new release at the start and then
+/// every 10 minutes, and gets it ready in the background. When the main
+/// window is not the active window, the app stops, the update script puts
+/// the new version in place, and the app starts again behind the other
+/// windows. When the window is active, the app waits. If the user quits
+/// first, the update goes in place and the app stays closed.
+fn start_updates(install: Install, cx: &mut App) {
+    let data_dir = AppPaths::standard().data_dir;
+    update::clean_up(&install);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(20)).await;
+        let prepared = loop {
+            let (i, d) = (install.clone(), data_dir.clone());
+            let result = cx
+                .background_spawn(async move { update::prepare(&i, &d) })
+                .await;
+            match result {
+                Ok(Some(prepared)) => {
+                    update::log(&data_dir, &format!("version {} is ready", prepared.version));
+                    break prepared;
+                }
+                Ok(None) => {}
+                Err(e) => update::log(&data_dir, &format!("update failed: {e:#}")),
+            }
+            cx.background_executor().timer(UPDATE_INTERVAL).await;
+        };
+        *PREPARED_UPDATE.lock().unwrap() = Some(prepared);
+        // Wait until the user does not use the window.
+        loop {
+            let active = cx
+                .update(|cx| {
+                    let main = MAIN_WINDOW.get().copied();
+                    cx.windows().iter().any(|w| {
+                        Some(w.window_id()) == main
+                            && w.update(cx, |_, window, _| window.is_window_active())
+                                .unwrap_or(false)
+                    })
+                });
+            if !active {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+        }
+        let Some(prepared) = PREPARED_UPDATE.lock().unwrap().take() else {
+            return;
+        };
+        match prepared.hand_over(true) {
+            Ok(()) => {
+                update::log(&data_dir, &format!("restarting into version {}", prepared.version));
+                cx.update(|cx| cx.quit());
+            }
+            Err(e) => update::log(&data_dir, &format!("update failed: {e:#}")),
+        }
+    })
+    .detach();
+}
+
 fn main() {
+    // After an update, the app starts again behind the other windows.
+    let background = std::env::args().any(|a| a == update::BACKGROUND_FLAG);
     let app = gpui_platform::application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx| {
         gpui_component::init(cx);
@@ -1955,7 +2020,15 @@ fn main() {
         // quits in any way: the menu, Cmd+Q, the Dock, AppleScript or a
         // log out. The window close quits the app.
         cx.on_app_quit(|_| {
-            managed::stop(&AppPaths::standard());
+            let paths = AppPaths::standard();
+            managed::stop(&paths);
+            // A user quit with an update ready: put it in place, but do
+            // not start the app again.
+            if let Some(prepared) = PREPARED_UPDATE.lock().unwrap().take()
+                && let Err(e) = prepared.hand_over(false)
+            {
+                update::log(&paths.data_dir, &format!("update failed: {e:#}"));
+            }
             async {}
         })
         .detach();
@@ -1973,6 +2046,7 @@ fn main() {
             }),
             // Linux desktops match the window to romfetcher.desktop.
             app_id: Some("romfetcher".into()),
+            focus: !background,
             ..Default::default()
         };
         cx.spawn(async move |cx| {
@@ -1988,11 +2062,16 @@ fn main() {
             // Bring the app and its window to the front. macOS can open the
             // window behind other apps, and on X11 a window that never gets
             // the focus can stay black until the mouse moves over it.
-            let _ = handle.update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-            });
+            if !background {
+                let _ = handle.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                });
+            }
         })
         .detach();
+        if let Some(install) = update::current_install() {
+            start_updates(install, cx);
+        }
     });
 }

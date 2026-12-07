@@ -6,7 +6,7 @@ It can also search torrent sites through its own Prowlarr and FlareSolverr.
 
 Use the window (`romfetcher`), a terminal (`romfetcher-cli`) or an AI agent (MCP server).
 
-Private project. Download only games that you have the right to use.
+Download only games that you have the right to use.
 
 ## Install
 
@@ -31,6 +31,24 @@ graphics driver with Vulkan. Check the files against `SHA256SUMS.txt` from the s
 At the first start, ROMFetcher sets up torrent search in the background (about 500 MB, see "Torrent
 search"). FlareSolverr has no macOS program, so on macOS ROMFetcher runs FlareSolverr from its
 Python source with Chrome for Testing (about 450 MB). Nothing is installed outside ROMFetcher's folder.
+
+### Updates
+
+ROMFetcher updates itself, with no questions. It checks for a new release at the start and every 10
+minutes, then downloads it in the background. The download must match `SHA256SUMS.txt` of the
+release. On macOS, the new app must also have ROMFetcher's Developer ID signature and pass
+Gatekeeper.
+
+- When the ROMFetcher window is not the active window, the app closes, the new version goes in place
+  of the old one, and the app opens again behind your other windows. Downloads in the queue continue.
+- When the ROMFetcher window is the active window, the app waits until you use a different window.
+- If you quit ROMFetcher first, the new version goes in place and ROMFetcher stays closed.
+
+The update replaces the copy that runs: the app bundle on macOS, the files in the folder of
+`romfetcher.exe` on Windows, the AppImage file, or the programs in `~/.local/bin` after `install.sh`.
+The update needs write access to that place. The log is `update/update.log` in ROMFetcher's data
+folder. Set `ROMFETCHER_NO_UPDATE=1` to stop updates. Builds from source (in a Cargo `target`
+folder) do not update.
 
 ## Sources
 

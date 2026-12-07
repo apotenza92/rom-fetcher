@@ -2,6 +2,10 @@
 
 ## 0.0.2
 
+- ROMFetcher updates itself, with no questions. It checks for a new release every 10 minutes and
+  gets it ready in the background. When its window is not the active window, it restarts into the
+  new version behind your other windows. When its window is active, it waits. See "Updates" in the
+  README. Versions 0.0.1 and earlier do not update: install 0.0.2 by hand one time.
 - FlareSolverr works on macOS. FlareSolverr has no macOS program, so ROMFetcher runs it from its
   Python source with Chrome for Testing, in ROMFetcher's own folder. Vimm's Lair downloads and the
   torrent sites behind Cloudflare checks now work on macOS too.

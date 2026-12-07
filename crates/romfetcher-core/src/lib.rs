@@ -17,6 +17,7 @@ pub mod search;
 pub mod settings;
 pub mod sources;
 pub mod torrent;
+pub mod update;
 
 pub use engine::{Engine, SearchOutcome};
 pub use group::{GameGroup, Version};

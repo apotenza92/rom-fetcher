@@ -6766,7 +6766,7 @@ dependencies = [
 
 [[package]]
 name = "romfetcher"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -6779,7 +6779,7 @@ dependencies = [
 
 [[package]]
 name = "romfetcher-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "romfetcher-core",
@@ -6789,7 +6789,7 @@ dependencies = [
 
 [[package]]
 name = "romfetcher-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -6804,6 +6804,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "sha2 0.10.9",
  "strsim",
  "tar",
  "tempfile",
