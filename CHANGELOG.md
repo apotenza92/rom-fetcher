@@ -5,6 +5,7 @@
 - FlareSolverr works on macOS. FlareSolverr has no macOS program, so ROMFetcher runs it from its
   Python source with Chrome for Testing, in ROMFetcher's own folder. Vimm's Lair downloads and the
   torrent sites behind Cloudflare checks now work on macOS too.
+- A new app icon: a game cartridge with a magnifying glass.
 - On macOS 26, the app icon fills the whole icon shape. Earlier, macOS put it small on a grey tile.
 
 ## 0.0.1
