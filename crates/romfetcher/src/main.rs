@@ -24,7 +24,7 @@ use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, Root, Sizable as _, Theme, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Root, Sizable as _, Theme, h_flex, v_flex,
 };
 use romfetcher_core::managed;
 use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
@@ -44,27 +44,6 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// An update waits while the ROMFetcher window is in front, but not when
 /// nobody used the keyboard or the mouse for this time.
 const UPDATE_IDLE: Duration = Duration::from_secs(10 * 60);
-
-/// The classic download icon (an arrow into a tray), which the icon set of
-/// gpui-component does not have.
-const DOWNLOAD_ICON: &str = "icons/romfetcher-download.svg";
-const DOWNLOAD_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>"#;
-
-/// The icons of gpui-component, and ROMFetcher's own icons.
-struct AppAssets;
-
-impl AssetSource for AppAssets {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if path == DOWNLOAD_ICON {
-            return Ok(Some(std::borrow::Cow::Borrowed(DOWNLOAD_ICON_SVG)));
-        }
-        gpui_component_assets::Assets.load(path)
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_component_assets::Assets.list(path)
-    }
-}
 
 /// The rows that a tab shows first. Scrolling near the end shows more.
 const PAGE: usize = 16;
@@ -1262,24 +1241,20 @@ impl MainView {
     /// The search box, the Search button and, at the top right, the
     /// download button.
     fn render_search_row(&self, active_downloads: usize, cx: &mut Context<Self>) -> AnyElement {
-        // The download button at the top right. It opens the Downloads
+        // The Downloads button at the top right. It opens the Downloads
         // page, and shows how many downloads run or wait.
-        let downloads_button = {
-            let button = Button::new("downloads")
-                .icon(Icon::empty().path(DOWNLOAD_ICON))
-                .tooltip("Downloads")
-                .when(self.downloads_open, |b| b.primary())
-                .when(!self.downloads_open, |b| b.ghost())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.downloads_open = !this.downloads_open;
-                    cx.notify();
-                }));
-            if active_downloads > 0 {
-                button.label(active_downloads.to_string())
+        let downloads_button = Button::new("downloads")
+            .label(if active_downloads > 0 {
+                format!("Downloads ({active_downloads})")
             } else {
-                button
-            }
-        };
+                "Downloads".to_string()
+            })
+            .when(self.downloads_open, |b| b.primary())
+            .when(!self.downloads_open, |b| b.outline())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.downloads_open = !this.downloads_open;
+                cx.notify();
+            }));
         let search_row = h_flex()
             .gap_2()
             .px_4()
@@ -1518,7 +1493,6 @@ fn row(
         .py_2()
         .border_b_1()
         .border_color(theme.border)
-        .hover(|s| s.bg(theme.list_hover))
         .child(
             v_flex()
                 .flex_1()
@@ -1934,9 +1908,11 @@ impl Render for MainView {
                             bar_button("manage-sites", "Manage sites".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.open_prowlarr(cx))),
                         )
-                        .child(bar_button("torrents-off", "Turn off".into()).on_click(
-                            cx.listener(|this, _, _, cx| this.set_torrents_enabled(false, cx)),
-                        ));
+                        .child(
+                            bar_button("torrents-off", "Turn off torrents".into()).on_click(
+                                cx.listener(|this, _, _, cx| this.set_torrents_enabled(false, cx)),
+                            ),
+                        );
                 }
             }
         }
@@ -2122,7 +2098,7 @@ fn start_updates(install: Install, cx: &mut App) {
 fn main() {
     // After an update, the app starts again behind the other windows.
     let background = std::env::args().any(|a| a == update::BACKGROUND_FLAG);
-    let app = gpui_platform::application().with_assets(AppAssets);
+    let app = gpui_platform::application().with_assets(gpui_component_assets::Assets);
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::sync_system_appearance(None, cx);

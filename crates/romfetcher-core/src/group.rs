@@ -300,7 +300,7 @@ fn same_file(a: &RomEntry, b: &RomEntry) -> bool {
         _ => {
             a.source != b.source
                 && match_key(&a.parsed.title) == match_key(&b.parsed.title)
-                && a.parsed.regions == b.parsed.regions
+                && same_regions(&a.parsed.regions, &b.parsed.regions)
                 && a.parsed.revision == b.parsed.revision
                 && a.parsed.disc == b.parsed.disc
                 && a.parsed.flags == b.parsed.flags
@@ -308,18 +308,26 @@ fn same_file(a: &RomEntry, b: &RomEntry) -> bool {
     }
 }
 
+/// The same regions in any order: Vimm's Lair writes "Australia, Europe"
+/// where No-Intro and Redump write "Europe, Australia".
+fn same_regions(a: &[Region], b: &[Region]) -> bool {
+    a.len() == b.len() && a.iter().all(|r| b.contains(r))
+}
+
 fn version_rank(
     v: &Version,
     settings: &Settings,
-) -> (usize, bool, bool, bool, std::cmp::Reverse<u32>, usize, u8) {
+) -> (bool, usize, bool, bool, std::cmp::Reverse<u32>, usize, u8) {
     let e = v.best();
     let f = &e.parsed.flags;
     (
+        // A version that ROMFetcher can download itself comes first. A
+        // version in the user's region that needs a login or a human check
+        // in the browser comes after it.
+        !v.can_download(),
         settings.region_rank(&e.parsed.regions),
         !f.is_clean() || f.unlicensed,
         f.translation,
-        // A version that ROMFetcher can download itself.
-        !v.can_download(),
         // The latest revision is usually the best fixed one.
         std::cmp::Reverse(e.parsed.revision),
         // Fewer extra tags: the plain release before special editions.
@@ -458,6 +466,53 @@ mod tests {
         };
         let groups = group_results("tetris", rows, &settings);
         assert_eq!(groups[0].best().regions(), &[Region::Japan]);
+    }
+
+    #[test]
+    fn regions_in_a_different_order_are_one_version() {
+        let mut vimm = entry(SourceId::Vimm, "Final Fantasy VI", None);
+        vimm.parsed.regions = vec![Region::Australia, Region::Europe];
+        vimm.file_name = None;
+        let rows = vec![
+            entry(
+                SourceId::InternetArchive,
+                "Final Fantasy VI (Europe, Australia)",
+                Some("1"),
+            ),
+            vimm,
+        ];
+        let groups = group_results("final fantasy vi", rows, &Settings::default());
+        assert_eq!(groups[0].versions.len(), 1);
+        assert_eq!(groups[0].best().parts[0].mirrors.len(), 2);
+    }
+
+    #[test]
+    fn a_version_that_downloads_comes_before_the_preferred_region() {
+        // The European file needs an archive.org login. The USA file
+        // downloads directly, so it comes first.
+        let mut europe = entry(
+            SourceId::InternetArchive,
+            "Final Fantasy VI (Europe, Australia)",
+            Some("1"),
+        );
+        europe.fetch = Fetch::Browser {
+            reason: "login".into(),
+        };
+        let rows = vec![
+            europe,
+            entry(
+                SourceId::InternetArchive,
+                "Final Fantasy VI (USA)",
+                Some("2"),
+            ),
+        ];
+        let settings = Settings {
+            region_priority: vec![Region::Europe],
+            ..Settings::default()
+        };
+        let groups = group_results("final fantasy vi", rows, &settings);
+        assert_eq!(groups[0].best().regions(), &[Region::Usa]);
+        assert_eq!(groups[0].versions.len(), 2);
     }
 
     #[test]

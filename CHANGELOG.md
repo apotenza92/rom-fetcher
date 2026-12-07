@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The download icon at the top right is a **Downloads** button. It shows the number of downloads
+  that run or wait, for example "Downloads (2)".
+- The rows do not change colour when the pointer is on them.
+- **Turn off** on the Torrents tab is **Turn off torrents**.
+- The log in the **Site check** popup scrolls, and the popup ends above the bottom of the window.
+  Earlier, the end of a long log was cut off.
+- A version that ROMFetcher can download itself comes before a version in the preferred region that
+  needs a login. Earlier, a search for Final Fantasy VI showed the PlayStation version from an
+  archive.org set that needs a login first, but Vimm's Lair has the same version for direct download.
+- Region lists in a different order are one version: "(Europe, Australia)" and "Australia, Europe".
 - An update that waits for the active ROMFetcher window goes ahead when nobody used the keyboard or
   the mouse for 10 minutes. Earlier, a computer that nobody used, with ROMFetcher in front, did not
   update.

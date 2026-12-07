@@ -107,7 +107,10 @@ fn install_for(exe: &Path, appimage: Option<&Path>, home: Option<&Path>) -> Opti
         return Some(Install::LinuxAppImage(appimage.to_path_buf()));
     }
     // A development build.
-    if exe.ancestors().any(|a| a.file_name().is_some_and(|n| n == "target")) {
+    if exe
+        .ancestors()
+        .any(|a| a.file_name().is_some_and(|n| n == "target"))
+    {
         return None;
     }
     let dir = exe.parent()?;
@@ -212,7 +215,11 @@ fn get_bounded(client: &reqwest::blocking::Client, url: &str, limit: u64) -> Res
 fn download(version: Version, name: &str, path: &Path) -> Result<()> {
     let client = client(true)?;
     let base = format!("{DOWNLOAD_PREFIX}v{version}/");
-    let sums = get_bounded(&client, &format!("{base}{CHECKSUMS_NAME}"), MAX_CHECKSUMS_BYTES)?;
+    let sums = get_bounded(
+        &client,
+        &format!("{base}{CHECKSUMS_NAME}"),
+        MAX_CHECKSUMS_BYTES,
+    )?;
     let expected = parse_checksums(&String::from_utf8_lossy(&sums), name)
         .ok_or_else(|| anyhow!("{CHECKSUMS_NAME} does not list {name}"))?;
     let response = client.get(format!("{base}{name}")).send()?;
@@ -244,7 +251,11 @@ fn write_verified(mut source: impl Read, path: &Path, expected: &str) -> Result<
         file.write_all(&buffer[..n])?;
     }
     file.sync_all()?;
-    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if actual != expected {
         bail!("the update does not match {CHECKSUMS_NAME}");
     }
@@ -263,12 +274,29 @@ pub struct Prepared {
 enum Step {
     /// Another copy (for example, of a different user) has already installed
     /// a newer version: only start the app again.
-    RestartOnly { launch: PathBuf },
-    Mac { staged: PathBuf, bundle: PathBuf },
-    Windows { new: PathBuf, dir: PathBuf },
-    AppImage { staged: PathBuf, file: PathBuf },
-    LinuxUser { package: PathBuf, launch: PathBuf },
-    LinuxFolder { package: PathBuf, dir: PathBuf },
+    RestartOnly {
+        launch: PathBuf,
+    },
+    Mac {
+        staged: PathBuf,
+        bundle: PathBuf,
+    },
+    Windows {
+        new: PathBuf,
+        dir: PathBuf,
+    },
+    AppImage {
+        staged: PathBuf,
+        file: PathBuf,
+    },
+    LinuxUser {
+        package: PathBuf,
+        launch: PathBuf,
+    },
+    LinuxFolder {
+        package: PathBuf,
+        dir: PathBuf,
+    },
 }
 
 /// The version of the copy that is now on disk, when it can be read.
@@ -276,7 +304,9 @@ pub fn version_on_disk(install: &Install) -> Option<Version> {
     match install {
         Install::MacBundle(bundle) => {
             let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
-            let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+            let after = plist
+                .split("<key>CFBundleShortVersionString</key>")
+                .nth(1)?;
             let value = after.split("<string>").nth(1)?.split("</string>").next()?;
             Version::parse(value)
         }
@@ -303,7 +333,9 @@ pub fn prepare(install: &Install, data_dir: &Path) -> Result<Option<Prepared>> {
         return Ok(Some(Prepared {
             version: on_disk,
             work: root.join(format!("restart-{on_disk}")),
-            step: Step::RestartOnly { launch: launcher(install) },
+            step: Step::RestartOnly {
+                launch: launcher(install),
+            },
         }));
     }
     let latest = latest_version()?;
@@ -326,7 +358,10 @@ pub fn prepare(install: &Install, data_dir: &Path) -> Result<Option<Prepared>> {
                 bail!("the update package has no romfetcher.exe");
             }
             let _ = fs::remove_file(&package);
-            Step::Windows { new, dir: dir.clone() }
+            Step::Windows {
+                new,
+                dir: dir.clone(),
+            }
         }
         Install::LinuxAppImage(file) => {
             // Put the new file next to the old one, so that the swap is a
@@ -336,7 +371,10 @@ pub fn prepare(install: &Install, data_dir: &Path) -> Result<Option<Prepared>> {
                 .with_context(|| format!("could not write next to {}", file.display()))?;
             set_executable(&staged)?;
             let _ = fs::remove_file(&package);
-            Step::AppImage { staged, file: file.clone() }
+            Step::AppImage {
+                staged,
+                file: file.clone(),
+            }
         }
         Install::LinuxUser(dir) | Install::LinuxFolder(dir) => {
             let unpacked = work.join("package");
@@ -347,20 +385,35 @@ pub fn prepare(install: &Install, data_dir: &Path) -> Result<Option<Prepared>> {
             }
             let _ = fs::remove_file(&package);
             if matches!(install, Install::LinuxUser(_)) {
-                Step::LinuxUser { package: folder, launch: dir.join("romfetcher") }
+                Step::LinuxUser {
+                    package: folder,
+                    launch: dir.join("romfetcher"),
+                }
             } else {
-                Step::LinuxFolder { package: folder, dir: dir.clone() }
+                Step::LinuxFolder {
+                    package: folder,
+                    dir: dir.clone(),
+                }
             }
         }
     };
-    Ok(Some(Prepared { version: latest, work, step }))
+    Ok(Some(Prepared {
+        version: latest,
+        work,
+        step,
+    }))
 }
 
 fn run(command: &mut Command, what: &str) -> Result<()> {
     hide_console(command);
-    let output = command.output().with_context(|| format!("could not run {what}"))?;
+    let output = command
+        .output()
+        .with_context(|| format!("could not run {what}"))?;
     if !output.status.success() {
-        bail!("{what} failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        bail!(
+            "{what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     Ok(())
 }
@@ -369,7 +422,10 @@ fn prepare_mac(package: &Path, work: &Path, bundle: &Path, version: Version) -> 
     let extracted = work.join("extracted");
     fs::create_dir_all(&extracted)?;
     run(
-        Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(package).arg(&extracted),
+        Command::new("/usr/bin/ditto")
+            .args(["-x", "-k"])
+            .arg(package)
+            .arg(&extracted),
         "ditto",
     )?;
     let app = extracted.join("ROMFetcher.app");
@@ -384,7 +440,9 @@ fn prepare_mac(package: &Path, work: &Path, bundle: &Path, version: Version) -> 
         "the signature check",
     )?;
     run(
-        Command::new("/usr/sbin/spctl").args(["--assess", "--type", "execute"]).arg(&app),
+        Command::new("/usr/sbin/spctl")
+            .args(["--assess", "--type", "execute"])
+            .arg(&app),
         "the Gatekeeper check",
     )?;
     if version_on_disk(&Install::MacBundle(app.clone())) != Some(version) {
@@ -393,10 +451,16 @@ fn prepare_mac(package: &Path, work: &Path, bundle: &Path, version: Version) -> 
     let parent = bundle.parent().context("the app has no folder")?;
     let staged = parent.join(format!(".ROMFetcher {version} update.app"));
     let _ = fs::remove_dir_all(&staged);
-    run(Command::new("/usr/bin/ditto").arg(&app).arg(&staged), "the copy of the new app")?;
+    run(
+        Command::new("/usr/bin/ditto").arg(&app).arg(&staged),
+        "the copy of the new app",
+    )?;
     let _ = fs::remove_dir_all(&extracted);
     let _ = fs::remove_file(package);
-    Ok(Step::Mac { staged, bundle: bundle.to_path_buf() })
+    Ok(Step::Mac {
+        staged,
+        bundle: bundle.to_path_buf(),
+    })
 }
 
 fn unzip(package: &Path, to: &Path) -> Result<()> {
@@ -559,7 +623,10 @@ impl Prepared {
             c.arg(path);
             c
         };
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -575,7 +642,9 @@ impl Prepared {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
-        command.spawn().context("could not start the update script")?;
+        command
+            .spawn()
+            .context("could not start the update script")?;
         Ok(())
     }
 }
@@ -638,8 +707,12 @@ mod tests {
     #[test]
     fn checksums() {
         let hash = "a".repeat(64);
-        let text = format!("{hash}  ROMFetcher-0.0.2-windows-x64.zip\n{hash} *other.zip\nbad line\n");
-        assert_eq!(parse_checksums(&text, "ROMFetcher-0.0.2-windows-x64.zip"), Some(hash.clone()));
+        let text =
+            format!("{hash}  ROMFetcher-0.0.2-windows-x64.zip\n{hash} *other.zip\nbad line\n");
+        assert_eq!(
+            parse_checksums(&text, "ROMFetcher-0.0.2-windows-x64.zip"),
+            Some(hash.clone())
+        );
         assert_eq!(parse_checksums(&text, "other.zip"), Some(hash));
         assert_eq!(parse_checksums(&text, "missing.zip"), None);
     }
@@ -658,7 +731,10 @@ mod tests {
         );
         let unc = PathBuf::from(r"\\?\UNC\server\share\romfetcher.exe");
         assert_eq!(plain_path(unc.clone()), unc);
-        assert_eq!(plain_path(PathBuf::from("/usr/bin/x")), PathBuf::from("/usr/bin/x"));
+        assert_eq!(
+            plain_path(PathBuf::from("/usr/bin/x")),
+            PathBuf::from("/usr/bin/x")
+        );
     }
 
     #[test]
@@ -701,7 +777,11 @@ mod tests {
         );
         let image = Path::new("/home/u/Apps/ROMFetcher.AppImage");
         assert_eq!(
-            install_for(Path::new("/tmp/.mount_x/usr/bin/romfetcher"), Some(image), Some(home)),
+            install_for(
+                Path::new("/tmp/.mount_x/usr/bin/romfetcher"),
+                Some(image),
+                Some(home)
+            ),
             Some(Install::LinuxAppImage(image.into()))
         );
     }

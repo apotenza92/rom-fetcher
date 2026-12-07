@@ -77,15 +77,19 @@ Add more sets with the `extra_archive_items` setting.
 - Versions of one game on one platform become one row. No-Intro, Redump, TOSEC and Vimm names all give the
   same key: `Legend of Zelda, The - A Link to the Past (USA)` and `The Legend of Zelda: A Link to the Past`
   are one game.
-- The best version comes first: preferred region, retail before beta or hack, a version that ROMFetcher can
-  download, the latest revision, and the plain release before special editions.
+- The best version comes first: a version that ROMFetcher can download itself, the preferred region,
+  retail before beta or hack, the latest revision, and the plain release before special editions. A
+  version that needs an archive.org login comes after a version in a different region that downloads
+  directly.
+- Region lists in a different order are the same version: "(Europe, Australia)" on archive.org and
+  "Australia, Europe" on Vimm's Lair become one version with two mirrors.
 
 Smart search accepts word prefixes (`mario wor`), small typos (`castlevania symphny`), Roman numerals
 (`final fantasy 7`), joined words (`megaman 2`) and initials (`smw`, `ff7`, `loz`).
 
 ## The window
 
-The window has a search box, a download button at the top right, and two tabs in the centre below
+The window has a search box, a **Downloads** button at the top right, and two tabs in the centre below
 them. Each tab has its own row of filters and sort orders below the tabs.
 
 - **ROM & ISO Sites:** each game row shows the best version for your region and has a **Download**
@@ -94,8 +98,8 @@ them. Each tab has its own row of filters and sort orders below the tabs.
   ROMFetcher searches the torrent sites and opens this tab. When torrent search is off, the tab has
   a **Turn on** button and shows the setup steps. When it is on, the right end of the filter row has
   **Site check** (the daily site check, with **Check now**), **Manage sites** (opens Prowlarr) and
-  **Turn off**.
-- **Download button** (an arrow into a tray, at the right of **Search**): it shows how many downloads
+  **Turn off torrents**. The Site check log scrolls.
+- **Downloads** (at the right of **Search**): the button shows how many downloads
   run or wait, and opens the Downloads page in place of the tabs. Click it again, or search, to go
   back. The page shows the download location with **Change** and **Open**, and the download queue. A
   click on **Download** adds the game to the queue. Each row has buttons for its state: pause,

@@ -131,6 +131,8 @@ pub fn render_log(state: &SharedSetup, theme: &Theme) -> Div {
 /// a button to check now, and the result of the last check.
 pub struct SitesPanel {
     main: WeakEntity<MainView>,
+    /// The panel keeps the scroll position of the log between redraws.
+    scroll: ScrollHandle,
     _poll: Task<()>,
 }
 
@@ -147,17 +149,24 @@ impl SitesPanel {
                 }
             }
         });
-        SitesPanel { main, _poll: poll }
+        SitesPanel {
+            main,
+            scroll: ScrollHandle::new(),
+            _poll: poll,
+        }
     }
 }
 
 impl Render for SitesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let Some(main) = self.main.upgrade() else {
             return div().into_any_element();
         };
+        // The popup opens below the filter row. The log scrolls, and it
+        // ends above the bottom of the window.
+        let log_height = (window.viewport_size().height - px(330.)).max(px(120.));
         let (setup, sites_check) = {
             let m = main.read(cx);
             (m.setup.clone(), m.sites_check.clone())
@@ -169,10 +178,16 @@ impl Render for SitesPanel {
         // session.
         let log = sites_check.or(setup).map(|s| {
             div()
-                .id("sites-log")
-                .max_h(px(380.))
-                .overflow_y_scrollbar()
-                .child(div().pt_2().child(render_log(&s, &theme)))
+                .relative()
+                .child(
+                    div()
+                        .id("sites-log")
+                        .max_h(log_height)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .child(div().pt_2().pr_3().child(render_log(&s, &theme))),
+                )
+                .vertical_scrollbar(&self.scroll)
         });
         let m = main.clone();
         v_flex()
