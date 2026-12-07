@@ -42,6 +42,8 @@ Gatekeeper.
 - When the ROMFetcher window is not the active window, the app closes, the new version goes in place
   of the old one, and the app opens again behind your other windows. Downloads in the queue continue.
 - When the ROMFetcher window is the active window, the app waits until you use a different window.
+  If nobody uses the keyboard or the mouse for 10 minutes, the update goes ahead. (On Linux, the app
+  gets the idle time from GNOME or from `xprintidle`. Without them, the app waits.)
 - If you quit ROMFetcher first, the new version goes in place and ROMFetcher stays closed.
 
 The update replaces the copy that runs: the app bundle on macOS, the files in the folder of

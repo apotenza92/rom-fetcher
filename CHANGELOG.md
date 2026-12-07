@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- An update that waits for the active ROMFetcher window goes ahead when nobody used the keyboard or
+  the mouse for 10 minutes. Earlier, a computer that nobody used, with ROMFetcher in front, did not
+  update.
+
 ## 0.0.4
 
 - Downloads moved to a download button (an arrow into a tray) at the top right, next to **Search**.

@@ -9,6 +9,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod idle;
 mod setup;
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -40,6 +41,9 @@ static MAIN_WINDOW: OnceLock<WindowId> = OnceLock::new();
 static PREPARED_UPDATE: Mutex<Option<Prepared>> = Mutex::new(None);
 /// How often the app checks for a new release.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// An update waits while the ROMFetcher window is in front, but not when
+/// nobody used the keyboard or the mouse for this time.
+const UPDATE_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// The classic download icon (an arrow into a tray), which the icon set of
 /// gpui-component does not have.
@@ -2074,7 +2078,8 @@ fn start_updates(install: Install, cx: &mut App) {
             cx.background_executor().timer(UPDATE_INTERVAL).await;
         };
         *PREPARED_UPDATE.lock().unwrap() = Some(prepared);
-        // Wait until the user does not use the window.
+        // Wait until the user does not use the window: another window is in
+        // front, or nobody used the keyboard or the mouse for some time.
         loop {
             let active = cx.update(|cx| {
                 let main = MAIN_WINDOW.get().copied();
@@ -2085,6 +2090,14 @@ fn start_updates(install: Install, cx: &mut App) {
                 })
             });
             if !active {
+                break;
+            }
+            let idle = cx.background_spawn(async { idle::idle_time() }).await;
+            if idle.is_some_and(|t| t >= UPDATE_IDLE) {
+                update::log(
+                    &data_dir,
+                    "the window is in front, but the computer is idle",
+                );
                 break;
             }
             cx.background_executor().timer(Duration::from_secs(5)).await;
