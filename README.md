@@ -29,8 +29,8 @@ The Linux programs need glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 
 graphics driver with Vulkan. Check the files against `SHA256SUMS.txt` from the same release.
 
 At the first start, ROMFetcher sets up torrent search in the background (about 500 MB, see "Torrent
-search"). On macOS, the setup installs Prowlarr only, because FlareSolverr has no macOS release. Thus
-Vimm's Lair downloads open the game page in your browser, and some torrent sites stay off.
+search"). FlareSolverr has no macOS program, so on macOS ROMFetcher runs FlareSolverr from its
+Python source with Chrome for Testing (about 450 MB). Nothing is installed outside ROMFetcher's folder.
 
 ## Sources
 
@@ -91,9 +91,11 @@ At its first start, the app sets up torrent search in the background. (If you tu
 it stays off.) ROMFetcher does these steps:
 
 1. It downloads Prowlarr from its GitHub releases into ROMFetcher's own data folder (about 120 MB).
-2. On Windows and Linux x64, it downloads FlareSolverr in the same way (about 380 MB). FlareSolverr gets past
-   Cloudflare checks. FlareSolverr has no macOS program, so on macOS the indexers behind those checks
-   (1337x, LimeTorrents) are left out.
+2. It downloads FlareSolverr, which gets past Cloudflare checks. On Windows and Linux x64, it
+   downloads the FlareSolverr program from its GitHub releases (about 380 MB). FlareSolverr has no
+   macOS program, so on macOS ROMFetcher downloads FlareSolverr's source, a Python from uv and Chrome
+   for Testing, all into its own folder (about 450 MB). Chrome runs in its own headless mode, with no
+   window.
 3. It starts both programs on 127.0.0.1 only: Prowlarr on port 19697 and FlareSolverr on port 8192.
    These are not the default ports of the two programs, so a Prowlarr or FlareSolverr that you run
    already does not collide. Then it adds each indexer that Prowlarr lists as torrent, public, English (en-US), with both the Console and PC

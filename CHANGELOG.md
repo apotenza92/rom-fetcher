@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- FlareSolverr works on macOS. FlareSolverr has no macOS program, so ROMFetcher runs it from its
+  Python source with Chrome for Testing, in ROMFetcher's own folder. Vimm's Lair downloads and the
+  torrent sites behind Cloudflare checks now work on macOS too.
+
 ## 0.0.1
 
 The first release, for Windows x64, Linux x64 and macOS (Apple silicon and Intel).

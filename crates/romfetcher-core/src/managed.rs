@@ -4,7 +4,9 @@
 //! Prowlarr comes from its GitHub releases and listens on 127.0.0.1 only.
 //! FlareSolverr gets past Cloudflare checks on some indexers. ROMFetcher
 //! runs the FlareSolverr program from its GitHub releases (Windows and Linux
-//! x64 only). Everything stays in ROMFetcher's own data folder.
+//! x64). FlareSolverr has no macOS program, so on macOS ROMFetcher runs its
+//! Python source with a Python from uv and Chrome for Testing. Everything
+//! stays in ROMFetcher's own data folder.
 
 use std::hash::{BuildHasher, Hasher};
 use std::io::Read as _;
@@ -81,6 +83,169 @@ fn flaresolverr_exe(l: &Layout) -> PathBuf {
     l.flaresolverr
         .join("flaresolverr")
         .join(exe("flaresolverr"))
+}
+
+/// How ROMFetcher runs FlareSolverr on this system.
+#[derive(Clone, Copy)]
+enum FlareKind {
+    /// FlareSolverr's own program from its GitHub releases. The value is the
+    /// end of the release file name.
+    Program(&'static str),
+    /// FlareSolverr's Python source, with a Python from uv and Chrome for
+    /// Testing. FlareSolverr has no program for these systems.
+    Source(SourcePlatform),
+}
+
+#[derive(Clone, Copy)]
+struct SourcePlatform {
+    /// The uv release target, for example `aarch64-apple-darwin`.
+    uv: &'static str,
+    /// The Chrome for Testing platform, for example `mac-arm64`.
+    chrome: &'static str,
+}
+
+fn flare_kind() -> Option<FlareKind> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(FlareKind::Program("windows_x64.zip")),
+        ("linux", "x86_64") => Some(FlareKind::Program("linux_x64.tar.gz")),
+        ("macos", "aarch64") => Some(FlareKind::Source(SourcePlatform {
+            uv: "aarch64-apple-darwin",
+            chrome: "mac-arm64",
+        })),
+        ("macos", "x86_64") => Some(FlareKind::Source(SourcePlatform {
+            uv: "x86_64-apple-darwin",
+            chrome: "mac-x64",
+        })),
+        _ => None,
+    }
+}
+
+/// The files of a FlareSolverr that runs from its source.
+struct SourceFiles {
+    uv: PathBuf,
+    python_dir: PathBuf,
+    cache: PathBuf,
+    venv: PathBuf,
+    python: PathBuf,
+    source: PathBuf,
+    launcher: PathBuf,
+    chrome_dir: PathBuf,
+    chrome: PathBuf,
+    driver_dir: PathBuf,
+    chromedriver: PathBuf,
+    /// undetected-chromedriver's own folder. Without it, undetected-chromedriver
+    /// shares a folder in the home folder with other programs.
+    uc_data: PathBuf,
+}
+
+fn source_files(l: &Layout, p: SourcePlatform) -> SourceFiles {
+    let d = &l.flaresolverr;
+    let venv = d.join("venv");
+    let source = d.join("source");
+    let chrome_dir = d.join("chrome");
+    let driver_dir = d.join("chromedriver");
+    let chrome = if p.chrome.starts_with("mac") {
+        chrome_dir
+            .join(format!("chrome-{}", p.chrome))
+            .join("Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing")
+    } else {
+        chrome_dir
+            .join(format!("chrome-{}", p.chrome))
+            .join("chrome")
+    };
+    SourceFiles {
+        uv: d.join("uv").join("uv"),
+        python_dir: d.join("python"),
+        cache: d.join("uv-cache"),
+        python: venv.join("bin").join("python"),
+        venv,
+        launcher: source.join("src").join("romfetcher_start.py"),
+        source,
+        chromedriver: driver_dir
+            .join(format!("chromedriver-{}", p.chrome))
+            .join("chromedriver"),
+        chrome,
+        chrome_dir,
+        driver_dir,
+        uc_data: d.join("uc-data"),
+    }
+}
+
+/// ROMFetcher writes this file into FlareSolverr's source folder and starts
+/// it in place of `flaresolverr.py`.
+const LAUNCHER: &str = r#"# ROMFetcher writes and starts this file. It runs FlareSolverr with the
+# Chrome and ChromeDriver that ROMFetcher installed, in ROMFetcher's own
+# folder. Chrome runs in its own headless mode, so no Xvfb is necessary.
+import os
+import runpy
+import subprocess
+import sys
+
+here = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, here)
+
+import utils
+from undetected_chromedriver.patcher import Patcher
+
+Patcher.data_path = os.environ["ROMFETCHER_UC_DATA"]
+os.makedirs(Patcher.data_path, exist_ok=True)
+driver = os.environ["ROMFETCHER_CHROMEDRIVER"]
+patcher = Patcher(executable_path=driver)
+if not patcher.is_binary_patched(driver):
+    patcher.patch_exe()
+    if sys.platform == "darwin":
+        # macOS stops a changed program that has no valid signature.
+        subprocess.run(["codesign", "--force", "--sign", "-", driver], check=True)
+utils.CHROME_EXE_PATH = os.environ["ROMFETCHER_CHROME"]
+utils.PATCHED_DRIVER_PATH = driver
+utils.start_xvfb_display = lambda: None
+runpy.run_path(os.path.join(here, "flaresolverr.py"), run_name="__main__")
+"#;
+
+/// True when ROMFetcher's FlareSolverr is installed.
+fn flaresolverr_installed(l: &Layout) -> bool {
+    match flare_kind() {
+        Some(FlareKind::Program(_)) => flaresolverr_exe(l).exists(),
+        Some(FlareKind::Source(p)) => {
+            let f = source_files(l, p);
+            [&f.python, &f.launcher, &f.chrome, &f.chromedriver]
+                .iter()
+                .all(|path| path.exists())
+        }
+        None => false,
+    }
+}
+
+/// The command that starts ROMFetcher's FlareSolverr.
+fn flaresolverr_command(l: &Layout) -> Option<Command> {
+    if !flaresolverr_installed(l) {
+        return None;
+    }
+    let mut cmd = match flare_kind()? {
+        FlareKind::Program(_) => {
+            let fs_exe = flaresolverr_exe(l);
+            let mut cmd = Command::new(&fs_exe);
+            if let Some(lib) = newer_system_nssutil(&fs_exe) {
+                cmd.env("LD_PRELOAD", lib);
+            }
+            cmd
+        }
+        FlareKind::Source(p) => {
+            let f = source_files(l, p);
+            let mut cmd = Command::new(&f.python);
+            cmd.arg(&f.launcher)
+                .current_dir(f.source.join("src"))
+                .env("ROMFETCHER_CHROME", &f.chrome)
+                .env("ROMFETCHER_CHROMEDRIVER", &f.chromedriver)
+                .env("ROMFETCHER_UC_DATA", &f.uc_data)
+                .env("PYTHONDONTWRITEBYTECODE", "1");
+            cmd
+        }
+    };
+    cmd.env("PORT", FLARESOLVERR_PORT.to_string())
+        .env("HOST", "127.0.0.1")
+        .env("HEADLESS", "true");
+    Some(cmd)
 }
 
 #[derive(Debug, Serialize)]
@@ -376,8 +541,7 @@ pub fn check_sites(
     });
     ensure_running(paths, settings)?;
     let l = layout(paths);
-    let flare_ok =
-        flaresolverr_exe(&l).exists() && wait_flaresolverr(Duration::from_secs(90)).is_ok();
+    let flare_ok = flaresolverr_installed(&l) && wait_flaresolverr(Duration::from_secs(90)).is_ok();
     let client = Prowlarr::new(&settings.prowlarr).context("Prowlarr is not set up")?;
     on(SetupEvent::Begin {
         step: Step::Sites,
@@ -457,7 +621,7 @@ pub fn stop(paths: &AppPaths) {
 
 /// True when FlareSolverr runs, or ROMFetcher can start it.
 pub fn flaresolverr_available(paths: &AppPaths) -> bool {
-    flaresolverr_exe(&layout(paths)).exists() || port_answers(FLARESOLVERR_PORT)
+    flaresolverr_installed(&layout(paths)) || port_answers(FLARESOLVERR_PORT)
 }
 
 /// Start ROMFetcher's FlareSolverr when it does not run, and wait until it
@@ -470,7 +634,7 @@ pub fn ensure_flaresolverr(paths: &AppPaths) -> anyhow::Result<()> {
     }
     let l = layout(paths);
     anyhow::ensure!(
-        flaresolverr_exe(&l).exists(),
+        flaresolverr_installed(&l),
         "FlareSolverr is not installed. Turn on torrent search once to install it"
     );
     spawn_flaresolverr(&l);
@@ -480,19 +644,14 @@ pub fn ensure_flaresolverr(paths: &AppPaths) -> anyhow::Result<()> {
 /// Start the installed FlareSolverr. A FlareSolverr that already runs is
 /// used as it is.
 fn spawn_flaresolverr(l: &Layout) {
-    let fs_exe = flaresolverr_exe(l);
-    if fs_exe.exists() && !port_answers(FLARESOLVERR_PORT) {
-        let mut cmd = Command::new(&fs_exe);
-        cmd.env("PORT", FLARESOLVERR_PORT.to_string())
-            .env("HOST", "127.0.0.1")
-            .env("HEADLESS", "true");
-        if let Some(lib) = newer_system_nssutil(&fs_exe) {
-            cmd.env("LD_PRELOAD", lib);
-        }
-        if let Ok(child) = spawn_detached(cmd, &l.root.join("flaresolverr.log")) {
-            STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = std::fs::write(l.root.join("flaresolverr.pid"), child.to_string());
-        }
+    if port_answers(FLARESOLVERR_PORT) {
+        return;
+    }
+    if let Some(cmd) = flaresolverr_command(l)
+        && let Ok(child) = spawn_detached(cmd, &l.root.join("flaresolverr.log"))
+    {
+        STARTED_HERE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::write(l.root.join("flaresolverr.pid"), child.to_string());
     }
 }
 
@@ -658,34 +817,228 @@ fn has_icu() -> bool {
     .any(|e| e.file_name().to_string_lossy().starts_with("libicuuc.so"))
 }
 
-/// The FlareSolverr release file for this system. FlareSolverr has
-/// programs for Windows and Linux x64 only.
-fn flaresolverr_asset() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", "x86_64") => Some("windows_x64.zip"),
-        ("linux", "x86_64") => Some("linux_x64.tar.gz"),
-        _ => None,
-    }
-}
-
-/// True when FlareSolverr has a program for this system.
+/// True when ROMFetcher can install FlareSolverr on this system.
 pub fn flaresolverr_supported() -> bool {
-    flaresolverr_asset().is_some()
+    flare_kind().is_some()
 }
 
 fn install_flaresolverr(l: &Layout, on: &(dyn Fn(SetupEvent) + Sync)) -> String {
-    let suffix = match flaresolverr_asset() {
-        Some(s) => s,
-        None => {
-            return "not available for this system: sites behind Cloudflare checks are left out"
-                .into();
-        }
+    let Some(kind) = flare_kind() else {
+        return "not available for this system: sites behind Cloudflare checks are left out".into();
     };
     on(SetupEvent::Begin {
         step: Step::FlareSolverr,
         text: "Getting the latest release from GitHub".into(),
     });
-    let result = (|| -> anyhow::Result<String> {
+    let result = match kind {
+        FlareKind::Program(suffix) => install_flaresolverr_program(l, suffix, on),
+        FlareKind::Source(p) => install_flaresolverr_source(l, p, on),
+    };
+    match result {
+        Ok(text) if flaresolverr_installed(l) => {
+            on(SetupEvent::End {
+                step: Step::FlareSolverr,
+                ok: true,
+                text,
+            });
+            format!("FlareSolverr program (port {FLARESOLVERR_PORT})")
+        }
+        Ok(_) => "not installed: the FlareSolverr download had an unexpected layout".into(),
+        Err(e) => format!("not installed: {e:#}"),
+    }
+}
+
+/// Install FlareSolverr's Python source, a Python for it, and Chrome for
+/// Testing. Each part is downloaded again only when a newer one is out.
+fn install_flaresolverr_source(
+    l: &Layout,
+    p: SourcePlatform,
+    on: &(dyn Fn(SetupEvent) + Sync),
+) -> anyhow::Result<String> {
+    let f = source_files(l, p);
+    std::fs::create_dir_all(&l.flaresolverr)?;
+    let begin = |text: String| {
+        on(SetupEvent::Begin {
+            step: Step::FlareSolverr,
+            text,
+        })
+    };
+    let mut bytes = |done, total| {
+        on(SetupEvent::Bytes {
+            step: Step::FlareSolverr,
+            done,
+            total,
+        })
+    };
+    let mut changed = false;
+
+    // uv installs a Python and FlareSolverr's packages in ROMFetcher's folder.
+    if !f.uv.exists() {
+        begin("Downloading uv, the Python installer".into());
+        let url = format!(
+            "https://github.com/astral-sh/uv/releases/latest/download/uv-{}.tar.gz",
+            p.uv
+        );
+        let archive = download_to(&url, &l.flaresolverr.join("uv.tar.gz"), &mut bytes)?;
+        let unpack = l.flaresolverr.join("uv-unpack");
+        let _ = std::fs::remove_dir_all(&unpack);
+        extract(&archive, &unpack)?;
+        let uv_dir = f.uv.parent().context("uv path")?;
+        let _ = std::fs::remove_dir_all(uv_dir);
+        std::fs::rename(unpack.join(format!("uv-{}", p.uv)), uv_dir)
+            .context("the uv download had an unexpected layout")?;
+        let _ = std::fs::remove_dir_all(&unpack);
+        let _ = std::fs::remove_file(&archive);
+    }
+
+    let tag = latest_tag("FlareSolverr/FlareSolverr")?;
+    let version = tag.trim_start_matches('v').to_string();
+    let marker = l.root.join("flaresolverr.txt");
+    let marker_ok = std::fs::read_to_string(&marker).unwrap_or_default().trim() == tag;
+    if !marker_ok || !f.python.exists() || !f.source.join("src").exists() {
+        changed = true;
+        begin(format!("Downloading FlareSolverr {version}"));
+        let url =
+            format!("https://github.com/FlareSolverr/FlareSolverr/archive/refs/tags/{tag}.tar.gz");
+        let archive = download_to(&url, &l.flaresolverr.join("source.tar.gz"), &mut bytes)?;
+        let unpack = l.flaresolverr.join("source-unpack");
+        let _ = std::fs::remove_dir_all(&unpack);
+        extract(&archive, &unpack)?;
+        let top = std::fs::read_dir(&unpack)?
+            .flatten()
+            .map(|e| e.path())
+            .find(|path| path.join("src").join("flaresolverr.py").exists())
+            .context("the FlareSolverr download had an unexpected layout")?;
+        let _ = std::fs::remove_dir_all(&f.source);
+        std::fs::rename(&top, &f.source)?;
+        let _ = std::fs::remove_dir_all(&unpack);
+        let _ = std::fs::remove_file(&archive);
+
+        begin("Installing Python and FlareSolverr's packages".into());
+        let uv = |args: &[&std::ffi::OsStr]| -> anyhow::Result<()> {
+            let out = Command::new(&f.uv)
+                .args(args)
+                .env("UV_PYTHON_INSTALL_DIR", &f.python_dir)
+                .env("UV_CACHE_DIR", &f.cache)
+                .env("UV_PYTHON_PREFERENCE", "only-managed")
+                .env("UV_NO_CONFIG", "1")
+                .stdin(Stdio::null())
+                .output()
+                .context("could not start uv")?;
+            anyhow::ensure!(
+                out.status.success(),
+                "uv failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            Ok(())
+        };
+        if !f.python.exists() {
+            uv(&[
+                "venv".as_ref(),
+                "--python".as_ref(),
+                "3.13".as_ref(),
+                f.venv.as_os_str(),
+            ])?;
+        }
+        let requirements = f.source.join("requirements.txt");
+        uv(&[
+            "pip".as_ref(),
+            "install".as_ref(),
+            "--python".as_ref(),
+            f.python.as_os_str(),
+            "-r".as_ref(),
+            requirements.as_os_str(),
+        ])?;
+        let _ = std::fs::remove_dir_all(&f.cache);
+        std::fs::write(&marker, &tag)?;
+    }
+    std::fs::write(&f.launcher, LAUNCHER)?;
+
+    let (chrome_version, chrome_url, driver_url) = chrome_for_testing(p.chrome)?;
+    let chrome_marker = l.root.join("chrome.txt");
+    let chrome_ok = std::fs::read_to_string(&chrome_marker)
+        .unwrap_or_default()
+        .trim()
+        == chrome_version;
+    if !chrome_ok || !f.chrome.exists() || !f.chromedriver.exists() {
+        changed = true;
+        begin(format!(
+            "Downloading Chrome for Testing {chrome_version} (about 150 MB)"
+        ));
+        for (url, dir, name) in [
+            (&chrome_url, &f.chrome_dir, "chrome.zip"),
+            (&driver_url, &f.driver_dir, "chromedriver.zip"),
+        ] {
+            let archive = download_to(url, &l.flaresolverr.join(name), &mut bytes)?;
+            let _ = std::fs::remove_dir_all(dir);
+            unzip_with_links(&archive, dir)?;
+            let _ = std::fs::remove_file(&archive);
+        }
+        std::fs::write(&chrome_marker, &chrome_version)?;
+    }
+
+    Ok(if changed {
+        format!("Version {version} installed, with Chrome for Testing {chrome_version}")
+    } else {
+        format!("Version {version} is already installed")
+    })
+}
+
+/// The newest stable Chrome for Testing: (version, Chrome URL, ChromeDriver URL).
+fn chrome_for_testing(platform: &str) -> anyhow::Result<(String, String, String)> {
+    let doc: Value = crate::http::client()
+        .get("https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json")
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let stable = &doc["channels"]["Stable"];
+    let url = |kind: &str| {
+        stable["downloads"][kind]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|d| d["platform"].as_str() == Some(platform))
+                    .and_then(|d| d["url"].as_str())
+            })
+            .map(str::to_string)
+            .with_context(|| format!("Chrome for Testing has no {kind} for {platform}"))
+    };
+    Ok((
+        stable["version"]
+            .as_str()
+            .context("Chrome for Testing gave no version")?
+            .to_string(),
+        url("chrome")?,
+        url("chromedriver")?,
+    ))
+}
+
+/// Unpack a zip file. On macOS, `ditto` keeps the links and signatures in an
+/// app bundle, which Chrome for Testing needs.
+fn unzip_with_links(archive: &Path, dest: &Path) -> anyhow::Result<()> {
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(dest)?;
+        let status = Command::new("/usr/bin/ditto")
+            .arg("-x")
+            .arg("-k")
+            .arg(archive)
+            .arg(dest)
+            .status()
+            .context("could not start ditto")?;
+        anyhow::ensure!(status.success(), "could not unpack {}", archive.display());
+        Ok(())
+    } else {
+        extract(archive, dest)
+    }
+}
+
+/// Install (or update) FlareSolverr's own program.
+fn install_flaresolverr_program(
+    l: &Layout,
+    suffix: &str,
+    on: &(dyn Fn(SetupEvent) + Sync),
+) -> anyhow::Result<String> {
+    {
         let (asset, url) = release_asset("FlareSolverr/FlareSolverr", suffix)?;
         // The file name is the same in each release; the URL has the version.
         let version = url
@@ -721,18 +1074,6 @@ fn install_flaresolverr(l: &Layout, on: &(dyn Fn(SetupEvent) + Sync)) -> String 
         let _ = std::fs::remove_file(&archive);
         std::fs::write(&marker, &url)?;
         Ok(format!("Version {version} installed"))
-    })();
-    match result {
-        Ok(text) if flaresolverr_exe(l).exists() => {
-            on(SetupEvent::End {
-                step: Step::FlareSolverr,
-                ok: true,
-                text,
-            });
-            format!("FlareSolverr program (port {FLARESOLVERR_PORT})")
-        }
-        Ok(_) => "not installed: the FlareSolverr download had an unexpected layout".into(),
-        Err(e) => format!("not installed: {e:#}"),
     }
 }
 
@@ -791,16 +1132,7 @@ fn release_asset_api(repo: &str, suffix: &str) -> anyhow::Result<(String, String
 /// tag of the newest release, and `expanded_assets` lists its files.
 fn release_asset_page(repo: &str, suffix: &str) -> anyhow::Result<(String, String)> {
     let client = crate::http::client();
-    let latest = client
-        .get(format!("https://github.com/{repo}/releases/latest"))
-        .send()?
-        .error_for_status()?;
-    let tag = latest
-        .url()
-        .path()
-        .rsplit_once("/tag/")
-        .map(|(_, t)| t.to_string())
-        .context("GitHub did not give the newest release")?;
+    let tag = latest_tag(repo)?;
     let html = client
         .get(format!(
             "https://github.com/{repo}/releases/expanded_assets/{tag}"
@@ -810,6 +1142,21 @@ fn release_asset_page(repo: &str, suffix: &str) -> anyhow::Result<(String, Strin
         .text()?;
     parse_asset_links(&html, suffix)
         .with_context(|| format!("{repo} {tag} has no release file for this system ({suffix})"))
+}
+
+/// The tag of the newest release. github.com's `releases/latest` page moves
+/// to the page of that tag. This has no API request limit.
+fn latest_tag(repo: &str) -> anyhow::Result<String> {
+    let latest = crate::http::client()
+        .get(format!("https://github.com/{repo}/releases/latest"))
+        .send()?
+        .error_for_status()?;
+    latest
+        .url()
+        .path()
+        .rsplit_once("/tag/")
+        .map(|(_, t)| t.to_string())
+        .context("GitHub did not give the newest release")
 }
 
 /// The first download link in a GitHub release asset list whose file name
