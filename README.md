@@ -83,13 +83,14 @@ Smart search accepts word prefixes (`mario wor`), small typos (`castlevania symp
 
 ## The window
 
-The window has a search box, two tabs and, at the top right, a download button.
+The window has a search box, a download button at the top right, and two tabs in the centre below
+them. Each tab has its own row of filters and sort orders below the tabs.
 
 - **ROM & ISO Sites:** each game row shows the best version for your region and has a **Download**
-  button. Filters and sort orders are at the right of the tabs.
+  button.
 - **Torrents:** the results from the public torrent sites. When the ROM and ISO sites find nothing,
-  ROMFetcher searches the torrent sites and opens this tab. **Torrent settings** is at the right of
-  this tab.
+  ROMFetcher searches the torrent sites and opens this tab. **Torrent settings** is at the right end
+  of this tab's filter row.
 - **Download button** (an arrow into a tray, at the right of **Search**): it shows how many downloads
   run or wait, and opens the Downloads page in place of the tabs. Click it again, or search, to go
   back. The page shows the download location with **Change** and **Open**, and the download queue. A

@@ -5,7 +5,9 @@
 - Downloads moved to a download button (an arrow into a tray) at the top right, next to **Search**.
   It shows how many downloads run or wait, and opens a Downloads page in place of the tabs and the
   results. The download location, with **Change** and **Open**, moved to that page, above the queue.
-- **Torrent settings** moved into the Torrents tab, at the right of its filters.
+- The two result tabs are one switch in the centre, without the underline style. The filters and
+  sort orders of the open tab are on their own row below the tabs.
+- **Torrent settings** moved into the Torrents tab, at the right end of its filter row.
 - The Windows app has an 8 MB main-thread stack, as Zed has. The debug build ran out of the 1 MB
   default on the Downloads page.
 

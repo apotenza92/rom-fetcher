@@ -1741,8 +1741,7 @@ impl Render for MainView {
         };
         let active_downloads = self.queue.snapshot().count(State::active);
         let tabs = TabBar::new("tabs")
-            .underline()
-            .small()
+            .segmented()
             .selected_index(match self.tab {
                 ResultsTab::Sites => 0,
                 ResultsTab::Torrents => 1,
@@ -1811,7 +1810,7 @@ impl Render for MainView {
                 },
             )
         };
-        let mut filters = h_flex().gap_1().child(platform_menu);
+        let mut filters = h_flex().flex_1().gap_1().child(platform_menu);
         match self.tab {
             ResultsTab::Sites => {
                 let regions = self.result_regions();
@@ -1914,8 +1913,9 @@ impl Render for MainView {
                         },
                     ),
                 );
-                // The torrent settings belong to the Torrents tab only.
-                filters = filters.child(torrent_settings);
+                // The torrent settings belong to the Torrents tab only, at
+                // the right end of its row.
+                filters = filters.child(div().flex_1()).child(torrent_settings);
             }
         }
 
@@ -1937,15 +1937,18 @@ impl Render for MainView {
                 v_flex()
                     .flex_1()
                     .min_h_0()
+                    // The two result tabs, as one switch in the centre.
+                    .child(h_flex().justify_center().px_4().pt_1().pb_2().child(tabs))
+                    // The filters of the open tab, on their own row below
+                    // the tabs, so that they clearly belong to that tab.
                     .child(
                         h_flex()
-                            .px_4()
-                            .gap_2()
-                            .items_end()
+                            .px_3()
+                            .py_1()
+                            .bg(theme.secondary)
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(div().flex_1().child(tabs))
-                            .child(div().pb_1().child(filters)),
+                            .child(filters),
                     )
                     .child(
                         div().flex_1().min_h_0().child(
