@@ -5,6 +5,8 @@
 - FlareSolverr works on macOS. FlareSolverr has no macOS program, so ROMFetcher runs it from its
   Python source with Chrome for Testing, in ROMFetcher's own folder. Vimm's Lair downloads and the
   torrent sites behind Cloudflare checks now work on macOS too.
+- On Linux, FlareSolverr starts when another program also uses undetected-chromedriver (for
+  example, your own FlareSolverr). Before, it stopped at start with "Text file busy".
 - When the app quits in any way (the menu, Cmd+Q, the Dock, AppleScript or a log out), it stops
   its Prowlarr, FlareSolverr and FlareSolverr's Chrome for Testing. Earlier on macOS, Prowlarr and
   FlareSolverr did not stop, because they got a blocked stop signal from the app. A program that

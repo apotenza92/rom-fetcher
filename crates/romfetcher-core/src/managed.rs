@@ -265,6 +265,16 @@ fn flaresolverr_command(l: &Layout) -> Option<Command> {
             if let Some(lib) = newer_system_nssutil(&fs_exe) {
                 cmd.env("LD_PRELOAD", lib);
             }
+            // undetected-chromedriver keeps its ChromeDriver in
+            // ~/.local/share/undetected_chromedriver, which all programs
+            // share. When another program runs a ChromeDriver from there,
+            // FlareSolverr cannot replace the file ("Text file busy") and
+            // stops. A home folder of its own keeps that file apart.
+            if cfg!(target_os = "linux") {
+                let home = l.flaresolverr.join("home");
+                let _ = std::fs::create_dir_all(&home);
+                cmd.env("HOME", home);
+            }
             cmd
         }
         FlareKind::Source(p) => {
