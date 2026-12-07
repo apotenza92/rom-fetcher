@@ -6,6 +6,12 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // Windows gives the main thread 1 MB of stack. GPUI renders on the
+    // main thread, and a debug build of the Downloads page needs more.
+    // Zed uses 8 MB too.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=romfetcher=/STACK:8388608");
+    }
     let manifest_dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let icon = manifest_dir.join("../../assets/icon.ico");
     println!("cargo:rerun-if-changed={}", icon.display());

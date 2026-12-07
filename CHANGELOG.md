@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.4
+
+- Downloads moved to a download button (an arrow into a tray) at the top right, next to **Search**.
+  It shows how many downloads run or wait, and opens a Downloads page in place of the tabs and the
+  results. The download location, with **Change** and **Open**, moved to that page, above the queue.
+- **Torrent settings** moved into the Torrents tab, at the right of its filters.
+- The Windows app has an 8 MB main-thread stack, as Zed has. The debug build ran out of the 1 MB
+  default on the Downloads page.
+
 ## 0.0.3
 
 - On Windows, the automatic update now puts the new version in place and starts the app again.

@@ -1,9 +1,9 @@
 //! ROMFetcher: one small window to search ROM sites and torrents and
 //! download games.
 //!
-//! The window has a search box, one list of results, a downloads list and a
-//! bar with the three settings that matter: the download folder, the
-//! preferred region and torrent search. Torrent search runs ROMFetcher's own
+//! The window has a search box, two tabs of results (ROM & ISO sites and
+//! torrents) and a download button at the top right, which opens the
+//! Downloads page: the download folder and the queue. Torrent search runs ROMFetcher's own
 //! Prowlarr and FlareSolverr, which it installs in its data folder and stops
 //! when the window closes.
 
@@ -23,13 +23,13 @@ use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tab::{Tab, TabBar};
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Root, Sizable as _, Theme, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Root, Sizable as _, Theme, h_flex, v_flex,
 };
 use romfetcher_core::managed;
-use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::prowlarr::TorrentHit;
+use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
 use setup::{SetupState, SharedSetup, TorrentPanel};
 
@@ -41,6 +41,27 @@ static PREPARED_UPDATE: Mutex<Option<Prepared>> = Mutex::new(None);
 /// How often the app checks for a new release.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
+/// The classic download icon (an arrow into a tray), which the icon set of
+/// gpui-component does not have.
+const DOWNLOAD_ICON: &str = "icons/romfetcher-download.svg";
+const DOWNLOAD_ICON_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>"#;
+
+/// The icons of gpui-component, and ROMFetcher's own icons.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == DOWNLOAD_ICON {
+            return Ok(Some(std::borrow::Cow::Borrowed(DOWNLOAD_ICON_SVG)));
+        }
+        gpui_component_assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_component_assets::Assets.list(path)
+    }
+}
+
 /// The rows that a tab shows first. Scrolling near the end shows more.
 const PAGE: usize = 16;
 /// The regions that come first in the region filter.
@@ -50,7 +71,6 @@ const MAIN_REGIONS: [Region; 4] = [Region::Usa, Region::Europe, Region::Japan, R
 enum ResultsTab {
     Sites,
     Torrents,
-    Downloads,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,7 +134,7 @@ struct MainView {
     last_query: String,
     games_status: Option<String>,
     torrents_status: Option<String>,
-    /// A short message in the toolbar, for example an error.
+    /// A short message below the search box, for example an error.
     notice: SharedString,
     games: Vec<GameGroup>,
     torrents: Vec<TorrentHit>,
@@ -128,6 +148,9 @@ struct MainView {
     /// The rows that the open tab shows now.
     row_limit: usize,
     results_scroll: ScrollHandle,
+    /// The Downloads page replaces the search results.
+    downloads_open: bool,
+    downloads_scroll: ScrollHandle,
     queue: Queue,
     /// The torrent search setup, from when it starts.
     setup: Option<SharedSetup>,
@@ -228,6 +251,8 @@ impl MainView {
             show_packs: true,
             row_limit: PAGE,
             results_scroll: ScrollHandle::new(),
+            downloads_open: false,
+            downloads_scroll: ScrollHandle::new(),
             queue,
             setup: None,
             sites_check: None,
@@ -259,6 +284,7 @@ impl MainView {
         self.games.clear();
         self.torrents.clear();
         self.tab = ResultsTab::Sites;
+        self.downloads_open = false;
         self.platform = None;
         self.reset_rows();
         self.games_status = None;
@@ -465,7 +491,6 @@ impl MainView {
         let mut list: Vec<Platform> = match self.tab {
             ResultsTab::Sites => self.games.iter().map(|g| g.platform).collect(),
             ResultsTab::Torrents => self.torrents.iter().map(|t| t.platform).collect(),
-            ResultsTab::Downloads => Vec::new(),
         };
         list.sort_by_key(|p| p.name());
         list.dedup();
@@ -497,7 +522,7 @@ impl MainView {
     fn enqueue(&mut self, title: String, task: Task, cx: &mut Context<Self>) {
         self.notice = match self.queue.add(title, task) {
             Ok(_) if self.queue.snapshot().paused => {
-                "Added to the queue. The queue is paused: open Downloads and click Resume all."
+                "Added to the queue. The queue is paused: open Downloads (top right) and click Resume all."
                     .into()
             }
             Ok(_) => SharedString::default(),
@@ -1011,7 +1036,7 @@ impl MainView {
         let status = div()
             .text_color(color)
             .max_w(px(if compact { 380. } else { 420. }));
-        // An error message is long: show all of it in the Downloads tab.
+        // An error message is long: show all of it on the Downloads page.
         let status = if failed && !compact {
             status.child(text)
         } else {
@@ -1062,7 +1087,7 @@ impl MainView {
             .into_any_element()
     }
 
-    /// The Downloads tab: every download, with buttons for the queue.
+    /// The Downloads page: every download, with buttons for the queue.
     fn render_downloads(&self, cx: &mut Context<Self>) -> AnyElement {
         let snap = self.queue.snapshot();
         let theme = cx.theme().clone();
@@ -1230,10 +1255,107 @@ impl MainView {
         list.into_any_element()
     }
 
+    /// The search box, the Search button and, at the top right, the
+    /// download button.
+    fn render_search_row(&self, active_downloads: usize, cx: &mut Context<Self>) -> AnyElement {
+        // The download button at the top right. It opens the Downloads
+        // page, and shows how many downloads run or wait.
+        let downloads_button = {
+            let button = Button::new("downloads")
+                .icon(Icon::empty().path(DOWNLOAD_ICON))
+                .tooltip("Downloads")
+                .when(self.downloads_open, |b| b.primary())
+                .when(!self.downloads_open, |b| b.ghost())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.downloads_open = !this.downloads_open;
+                    cx.notify();
+                }));
+            if active_downloads > 0 {
+                button.label(active_downloads.to_string())
+            } else {
+                button
+            }
+        };
+        let search_row = h_flex()
+            .gap_2()
+            .px_4()
+            .pt_4()
+            .pb_2()
+            .child(div().flex_1().child(Input::new(&self.input)))
+            .child(
+                Button::new("search")
+                    .label("Search")
+                    .primary()
+                    .loading(self.searching)
+                    .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+            )
+            .child(downloads_button);
+        search_row.into_any_element()
+    }
+
+    /// The Downloads page, which replaces the tabs and the results: the
+    /// download folder and the queue.
+    fn render_downloads_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let bar_button =
+            |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
+        let dir = self.settings.download_dir.clone();
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                // The download folder.
+                h_flex()
+                    .gap_1p5()
+                    .px_4()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .text_color(muted)
+                    .child(div().min_w_0().truncate().child(format!(
+                        "Download location: {}",
+                        self.settings.download_dir.display()
+                    )))
+                    .child(
+                        bar_button("folder", "Change".into())
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                    )
+                    .child(
+                        bar_button("open-folder", "Open".into())
+                            .flex_none()
+                            .on_click(move |_, _, cx| {
+                                let _ = std::fs::create_dir_all(&dir);
+                                cx.open_with_system(&dir);
+                            }),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(
+                            div()
+                                .id("downloads-page")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.downloads_scroll)
+                                .child(self.render_downloads(cx)),
+                        )
+                        .vertical_scrollbar(&self.downloads_scroll),
+                ),
+            )
+            .into_any_element()
+    }
     /// Below the results: the downloads that run now, and a link to the
-    /// Downloads tab.
+    /// Downloads page.
     fn render_download_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.tab == ResultsTab::Downloads {
+        if self.downloads_open {
             return None;
         }
         let snap = self.queue.snapshot();
@@ -1294,7 +1416,7 @@ impl MainView {
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tab = ResultsTab::Downloads;
+                                    this.downloads_open = true;
                                     cx.notify();
                                 })),
                         ),
@@ -1444,7 +1566,7 @@ impl Render for MainView {
         let dialog_layer = Root::render_dialog_layer(window, cx);
         let muted = theme.muted_foreground;
         let torrents_on = self.torrents_on();
-        // Every control in the toolbar and the filter row is the same small
+        // Every control in the filter row is the same small
         // ghost button.
         let bar_button =
             |id: &'static str, label: String| Button::new(id).label(label).small().ghost();
@@ -1461,7 +1583,6 @@ impl Render for MainView {
                 Some("Searching torrent sites\u{2026}".into())
             }
             ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
-            ResultsTab::Downloads => None,
         };
         if self.auto_torrents && self.tab == ResultsTab::Torrents {
             list = list.child(
@@ -1488,9 +1609,6 @@ impl Render for MainView {
             list = list.child(note("Type a game name and press Enter.".into()));
         }
         match self.tab {
-            ResultsTab::Downloads => {
-                list = list.child(self.render_downloads(cx));
-            }
             ResultsTab::Sites => {
                 let visible = self.visible_games();
                 total = visible.len();
@@ -1622,33 +1740,43 @@ impl Render for MainView {
             format!("Torrents ({})", self.torrents.len())
         };
         let active_downloads = self.queue.snapshot().count(State::active);
-        let downloads_label = if active_downloads > 0 {
-            format!("Downloads ({active_downloads})")
-        } else {
-            "Downloads".to_string()
-        };
         let tabs = TabBar::new("tabs")
             .underline()
             .small()
             .selected_index(match self.tab {
                 ResultsTab::Sites => 0,
                 ResultsTab::Torrents => 1,
-                ResultsTab::Downloads => 2,
             })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.tab = match *ix {
                     0 => ResultsTab::Sites,
-                    1 => ResultsTab::Torrents,
-                    _ => ResultsTab::Downloads,
+                    _ => ResultsTab::Torrents,
                 };
                 this.platform = None;
                 this.reset_rows();
                 cx.notify();
             }))
             .child(Tab::new().label(sites_label))
-            .child(Tab::new().label(torrents_label))
-            .child(Tab::new().label(downloads_label));
+            .child(Tab::new().label(torrents_label));
 
+        let torrent_settings = Popover::new("torrent-settings-popup")
+            .anchor(Anchor::TopRight)
+            .open(self.torrents_open)
+            .on_open_change(
+                cx.listener(|this, open: &bool, _, cx| this.show_torrent_settings(*open, cx)),
+            )
+            .trigger(bar_button(
+                "torrent-settings",
+                if self.setup_running() {
+                    "Torrent settings (setting up\u{2026})".into()
+                } else if self.sites_check_running() {
+                    "Torrent settings (checking sites\u{2026})".into()
+                } else {
+                    "Torrent settings".into()
+                },
+            ))
+            .w(px(540.))
+            .children(self.torrent_panel.clone());
         // Filters and sort for the open tab.
         let me = cx.entity();
         let platforms = self.result_platforms();
@@ -1683,13 +1811,8 @@ impl Render for MainView {
                 },
             )
         };
-        let mut filters = h_flex()
-            .gap_1()
-            .when(self.tab != ResultsTab::Downloads, |el| {
-                el.child(platform_menu)
-            });
+        let mut filters = h_flex().gap_1().child(platform_menu);
         match self.tab {
-            ResultsTab::Downloads => {}
             ResultsTab::Sites => {
                 let regions = self.result_regions();
                 let current = self.region;
@@ -1791,123 +1914,70 @@ impl Render for MainView {
                         },
                     ),
                 );
+                // The torrent settings belong to the Torrents tab only.
+                filters = filters.child(torrent_settings);
             }
         }
 
-        let torrent_settings = Popover::new("torrent-settings-popup")
-            .anchor(Anchor::TopRight)
-            .open(self.torrents_open)
-            .on_open_change(
-                cx.listener(|this, open: &bool, _, cx| this.show_torrent_settings(*open, cx)),
-            )
-            .trigger(bar_button(
-                "torrent-settings",
-                if self.setup_running() {
-                    "Torrent settings (setting up\u{2026})".into()
-                } else if self.sites_check_running() {
-                    "Torrent settings (checking sites\u{2026})".into()
-                } else {
-                    "Torrent settings".into()
-                },
-            ))
-            .w(px(540.))
-            .children(self.torrent_panel.clone());
-        let dir = self.settings.download_dir.clone();
+        let search_row = self.render_search_row(active_downloads, cx);
+        let notice = (!self.notice.is_empty()).then(|| {
+            div()
+                .px_4()
+                .pb_1()
+                .text_sm()
+                .truncate()
+                .text_color(muted)
+                .child(self.notice.clone())
+        });
+
+        let page =
+            if self.downloads_open {
+                self.render_downloads_page(cx)
+            } else {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        h_flex()
+                            .px_4()
+                            .gap_2()
+                            .items_end()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(div().flex_1().child(tabs))
+                            .child(div().pb_1().child(filters)),
+                    )
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            div()
+                                .relative()
+                                .size_full()
+                                .child(
+                                    div()
+                                        .id("results")
+                                        .size_full()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&self.results_scroll)
+                                        .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                                            this.load_more_if_near_end(cx)
+                                        }))
+                                        .child(list),
+                                )
+                                .vertical_scrollbar(&self.results_scroll),
+                        ),
+                    )
+                    .children(self.render_download_strip(cx))
+                    .into_any_element()
+            };
 
         v_flex()
             .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(
-                // The toolbar: download folder and torrent settings.
-                h_flex()
-                    .gap_3()
-                    .px_4()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1p5()
-                            .text_color(muted)
-                            .child(div().min_w_0().truncate().child(format!(
-                                "Downloads location: {}",
-                                self.settings.download_dir.display()
-                            )))
-                            .child(
-                                bar_button("folder", "Change".into())
-                                    .flex_none()
-                                    .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
-                            )
-                            .child(
-                                bar_button("open-folder", "Open".into())
-                                    .flex_none()
-                                    .on_click(move |_, _, cx| {
-                                        let _ = std::fs::create_dir_all(&dir);
-                                        cx.open_with_system(&dir);
-                                    }),
-                            ),
-                    )
-                    .when(!self.notice.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .max_w(px(320.))
-                                .truncate()
-                                .text_color(muted)
-                                .child(self.notice.clone()),
-                        )
-                    })
-                    .child(torrent_settings),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .px_4()
-                    .pt_4()
-                    .pb_2()
-                    .child(div().flex_1().child(Input::new(&self.input)))
-                    .child(
-                        Button::new("search")
-                            .label("Search")
-                            .primary()
-                            .loading(self.searching)
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .px_4()
-                    .gap_2()
-                    .items_end()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().child(tabs))
-                    .child(div().pb_1().child(filters)),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .relative()
-                        .size_full()
-                        .child(
-                            div()
-                                .id("results")
-                                .size_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.results_scroll)
-                                .on_scroll_wheel(
-                                    cx.listener(|this, _, _, cx| this.load_more_if_near_end(cx)),
-                                )
-                                .child(list),
-                        )
-                        .vertical_scrollbar(&self.results_scroll),
-                ),
-            )
-            .children(self.render_download_strip(cx))
+            .child(search_row)
+            .children(notice)
+            .child(page)
             .children(dialog_layer)
     }
 }
@@ -1961,7 +2031,9 @@ fn start_updates(install: Install, cx: &mut App) {
     let data_dir = AppPaths::standard().data_dir;
     update::clean_up(&install);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(20)).await;
+        cx.background_executor()
+            .timer(Duration::from_secs(20))
+            .await;
         let prepared = loop {
             let (i, d) = (install.clone(), data_dir.clone());
             let result = cx
@@ -1980,15 +2052,14 @@ fn start_updates(install: Install, cx: &mut App) {
         *PREPARED_UPDATE.lock().unwrap() = Some(prepared);
         // Wait until the user does not use the window.
         loop {
-            let active = cx
-                .update(|cx| {
-                    let main = MAIN_WINDOW.get().copied();
-                    cx.windows().iter().any(|w| {
-                        Some(w.window_id()) == main
-                            && w.update(cx, |_, window, _| window.is_window_active())
-                                .unwrap_or(false)
-                    })
-                });
+            let active = cx.update(|cx| {
+                let main = MAIN_WINDOW.get().copied();
+                cx.windows().iter().any(|w| {
+                    Some(w.window_id()) == main
+                        && w.update(cx, |_, window, _| window.is_window_active())
+                            .unwrap_or(false)
+                })
+            });
             if !active {
                 break;
             }
@@ -1999,7 +2070,10 @@ fn start_updates(install: Install, cx: &mut App) {
         };
         match prepared.hand_over(true) {
             Ok(()) => {
-                update::log(&data_dir, &format!("restarting into version {}", prepared.version));
+                update::log(
+                    &data_dir,
+                    &format!("restarting into version {}", prepared.version),
+                );
                 cx.update(|cx| cx.quit());
             }
             Err(e) => update::log(&data_dir, &format!("update failed: {e:#}")),
@@ -2011,7 +2085,7 @@ fn start_updates(install: Install, cx: &mut App) {
 fn main() {
     // After an update, the app starts again behind the other windows.
     let background = std::env::args().any(|a| a == update::BACKGROUND_FLAG);
-    let app = gpui_platform::application().with_assets(gpui_component_assets::Assets);
+    let app = gpui_platform::application().with_assets(AppAssets);
     app.run(move |cx| {
         gpui_component::init(cx);
         Theme::sync_system_appearance(None, cx);

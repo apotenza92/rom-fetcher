@@ -83,16 +83,19 @@ Smart search accepts word prefixes (`mario wor`), small typos (`castlevania symp
 
 ## The window
 
-The window has a search box and three tabs:
+The window has a search box, two tabs and, at the top right, a download button.
 
 - **ROM & ISO Sites:** each game row shows the best version for your region and has a **Download**
   button. Filters and sort orders are at the right of the tabs.
 - **Torrents:** the results from the public torrent sites. When the ROM and ISO sites find nothing,
-  ROMFetcher searches the torrent sites and opens this tab.
-- **Downloads:** the download queue. A click on **Download** adds the game to the queue. Each row has
-  buttons for its state: pause, resume, cancel, retry, move to top, remove and show. The bar at the
-  top has **At the same time** (how many downloads run together), **Pause all**, **Retry failed**
-  and **Clear finished**.
+  ROMFetcher searches the torrent sites and opens this tab. **Torrent settings** is at the right of
+  this tab.
+- **Download button** (an arrow into a tray, at the right of **Search**): it shows how many downloads
+  run or wait, and opens the Downloads page in place of the tabs. Click it again, or search, to go
+  back. The page shows the download location with **Change** and **Open**, and the download queue. A
+  click on **Download** adds the game to the queue. Each row has buttons for its state: pause,
+  resume, cancel, retry, move to top, remove and show. The bar above the queue has **At the same
+  time** (how many downloads run together), **Pause all**, **Retry failed** and **Clear finished**.
 
 The queue gives each site its own limit: Vimm's Lair and Planet Emulation allow one download at a
 time. When a site answers "429 Too Many Requests", all downloads from that site wait for the time that
