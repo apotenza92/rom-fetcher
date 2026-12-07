@@ -10,6 +10,8 @@
   <string>romfetcher</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
+  <key>CFBundleIconName</key>
+  <string>Icon</string>
   <key>CFBundleIdentifier</key>
   <string>com.apotenza.romfetcher</string>
   <key>CFBundleInfoDictionaryVersion</key>

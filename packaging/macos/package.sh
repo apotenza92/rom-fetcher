@@ -35,6 +35,26 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$set" -o "$app/Contents/Resources/icon.icns"
 
+# macOS 26 shrinks an icon.icns onto a grey tile. It fills its icon shape only
+# from a compiled Icon Composer icon (Assets.car, CFBundleIconName "Icon").
+# Earlier macOS versions use icon.icns. actool comes with Xcode 26.
+if ! xcrun --find actool > /dev/null 2>&1; then
+  echo "actool not found: install Xcode 26 or later" >&2
+  exit 1
+fi
+cp -R packaging/macos/ROMFetcher.icon "$work/Icon.icon"
+mkdir "$work/icon-catalog"
+xcrun actool "$work/Icon.icon" --compile "$work/icon-catalog" \
+  --output-format human-readable-text \
+  --output-partial-info-plist "$work/icon-partial.plist" \
+  --app-icon Icon --include-all-app-icons --target-device mac \
+  --minimum-deployment-target 26.0 --platform macosx > /dev/null
+if ! grep -q "<key>CFBundleIconName</key>" "$work/icon-partial.plist"; then
+  echo "actool did not compile the app icon" >&2
+  exit 1
+fi
+cp "$work/icon-catalog/Assets.car" "$app/Contents/Resources/Assets.car"
+
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
   : "${NOTARY_PROFILE:?NOTARY_PROFILE must be set with SIGN_IDENTITY}"
   entitlements="$work/plain.entitlements"
