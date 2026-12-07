@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Sign in to archive.org** on the ROM & ISO tab. 8 archive.org sets (about 10,500 files, for example
+  PlayStation Europe, Saturn and Dreamcast) need a free archive.org account. With a sign-in, they
+  download directly. Without one, their rows have **Sign in to download**. ROMFetcher keeps only the
+  sign-in cookies, not the password. `romfetcher-cli archive sign-in`, `status` and `sign-out` do the
+  same from the command line.
 - The download icon at the top right is a **Downloads** button. It shows the number of downloads
   that run or wait, for example "Downloads (2)".
 - The rows do not change colour when the pointer is on them.

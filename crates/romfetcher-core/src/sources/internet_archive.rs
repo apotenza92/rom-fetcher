@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use super::Source;
+use super::{Source, archive_login};
 use crate::http;
 use crate::model::{Fetch, Hashes, RomEntry, SourceId};
 use crate::naming::{ParsedName, parse_name, strip_extension};
@@ -22,6 +22,8 @@ use crate::search::Query;
 const BUILT_IN_CATALOG: &str = include_str!("../../catalog/internet-archive.json");
 const INDEX_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const MAX_RESULTS: usize = 400;
+/// Why a result of a set that needs a login does not download.
+pub const LOGIN_NEEDED: &str = "This archive.org set needs a free archive.org account. Sign in to archive.org on the ROM & ISO tab.";
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct CatalogItem {
@@ -226,6 +228,7 @@ impl InternetArchive {
     /// for example `GoldenEye 007 (USA)`.
     pub fn find_by_name(&self, stem: &str) -> anyhow::Result<Vec<RomEntry>> {
         let rows = self.rows()?;
+        let signed_in = archive_login::signed_in();
         let wanted = strip_extension(stem).trim().to_lowercase();
         Ok(rows
             .iter()
@@ -233,7 +236,7 @@ impl InternetArchive {
                 let base = row.file.name.rsplit('/').next().unwrap_or(&row.file.name);
                 strip_extension(base).to_lowercase() == wanted
             })
-            .map(to_entry)
+            .map(|row| to_entry(row, signed_in))
             .collect())
     }
 
@@ -296,17 +299,23 @@ impl Source for InternetArchive {
             .collect();
         hits.sort_by(|a, b| b.0.total_cmp(&a.0));
         hits.truncate(MAX_RESULTS);
-        Ok(hits.into_iter().map(|(_, row)| to_entry(row)).collect())
+        let signed_in = archive_login::signed_in();
+        Ok(hits
+            .into_iter()
+            .map(|(_, row)| to_entry(row, signed_in))
+            .collect())
     }
 }
 
-fn to_entry(row: &Row) -> RomEntry {
+/// A result row. A set that needs a login downloads directly only when
+/// ROMFetcher has an archive.org sign-in.
+fn to_entry(row: &Row, signed_in: bool) -> RomEntry {
     let item = &row.item.item;
     let page_url = format!("https://archive.org/details/{item}");
     let base = row.file.name.rsplit('/').next().unwrap_or(&row.file.name);
-    let fetch = if row.item.restricted {
+    let fetch = if row.item.restricted && !signed_in {
         Fetch::Browser {
-            reason: "This archive.org set needs an archive.org login.".into(),
+            reason: LOGIN_NEEDED.into(),
         }
     } else {
         Fetch::Direct {

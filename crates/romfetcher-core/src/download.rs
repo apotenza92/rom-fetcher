@@ -10,7 +10,7 @@ use sha1::{Digest, Sha1};
 use crate::http;
 use crate::model::{Fetch, RomEntry};
 use crate::settings::sanitize_file_name;
-use crate::sources::{planetemu, vimm};
+use crate::sources::{archive_login, internet_archive, planetemu, vimm};
 
 /// The connection stopped before the file was complete. A new try can work.
 #[derive(Debug)]
@@ -78,6 +78,7 @@ pub fn download(
             request
         };
         let response = request.send()?;
+        check_archive_login(&response)?;
         let step = save_response(
             response,
             entry,
@@ -97,6 +98,23 @@ pub fn download(
         }
     }
     Ok(Outcome::Saved(saved))
+}
+
+/// archive.org refuses a set that needs a login with 401 or 403. Explain
+/// what to do, in place of the plain HTTP status.
+fn check_archive_login(response: &reqwest::blocking::Response) -> anyhow::Result<()> {
+    let refused = matches!(response.status().as_u16(), 401 | 403);
+    let archive = response
+        .url()
+        .host_str()
+        .is_some_and(|h| h == "archive.org" || h.ends_with(".archive.org"));
+    if refused && archive {
+        if archive_login::signed_in() {
+            bail!("archive.org refused the sign-in. Sign in to archive.org again.");
+        }
+        bail!("{}", internet_archive::LOGIN_NEEDED);
+    }
+    Ok(())
 }
 
 /// How a caller stops a download.

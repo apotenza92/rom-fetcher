@@ -22,11 +22,12 @@ pub fn client() -> reqwest::blocking::Client {
         .expect("the HTTP client settings are valid")
 }
 
-/// A client without a total timeout, for large downloads.
+/// A client without a total timeout, for large downloads. It sends the
+/// archive.org sign-in, when there is one, to archive.org only.
 pub fn download_client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
         .user_agent(BROWSER_USER_AGENT)
-        .cookie_store(true)
+        .cookie_provider(crate::sources::archive_login::cookie_jar())
         .connect_timeout(Duration::from_secs(20))
         .build()
         .expect("the HTTP client settings are valid")

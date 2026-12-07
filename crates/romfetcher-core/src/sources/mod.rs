@@ -1,5 +1,6 @@
 //! Site adapters. Each one turns a query into `RomEntry` values.
 
+pub mod archive_login;
 pub mod internet_archive;
 pub mod planetemu;
 pub mod prowlarr;

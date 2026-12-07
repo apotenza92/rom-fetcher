@@ -9,12 +9,14 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod archive;
 mod idle;
 mod setup;
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use archive::ArchivePanel;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -29,6 +31,8 @@ use gpui_component::{
 use romfetcher_core::managed;
 use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
 use romfetcher_core::settings::TorrentAction;
+use romfetcher_core::sources::archive_login;
+use romfetcher_core::sources::internet_archive::LOGIN_NEEDED;
 use romfetcher_core::sources::prowlarr::TorrentHit;
 use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
@@ -144,6 +148,9 @@ struct MainView {
     /// The ROM & ISO sites found nothing, so the torrent sites were searched.
     auto_torrents: bool,
     sites_panel: Option<Entity<SitesPanel>>,
+    /// The archive.org sign-in popup is open.
+    archive_open: bool,
+    archive_panel: Option<Entity<ArchivePanel>>,
     ticking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -242,6 +249,8 @@ impl MainView {
             sites_open: false,
             auto_torrents: false,
             sites_panel: None,
+            archive_open: false,
+            archive_panel: None,
             ticking: false,
             _subscriptions: vec![subscription],
         }
@@ -255,6 +264,10 @@ impl MainView {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().trim().to_string();
+        self.search_for(query, cx);
+    }
+
+    fn search_for(&mut self, query: String, cx: &mut Context<Self>) {
         if query.is_empty() {
             return;
         }
@@ -623,6 +636,28 @@ impl MainView {
         cx.notify();
     }
 
+    fn show_archive_sign_in(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.archive_open = open;
+        self.archive_panel = if open {
+            let me = cx.weak_entity();
+            Some(cx.new(|cx| ArchivePanel::new(me, window, cx)))
+        } else {
+            None
+        };
+        cx.notify();
+    }
+
+    /// The archive.org sign-in changed: search again, so that the results
+    /// show the right download buttons and the right best versions.
+    pub fn archive_login_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.last_query.is_empty() && !self.searching {
+            let platform = self.platform;
+            self.search_for(self.last_query.clone(), cx);
+            self.platform = platform;
+        }
+        cx.notify();
+    }
+
     fn sites_check_running(&self) -> bool {
         self.sites_check
             .as_ref()
@@ -800,6 +835,11 @@ impl MainView {
                 .iter()
                 .flat_map(|p| &p.mirrors)
                 .any(|m| m.source == SourceId::Vimm);
+        // A set on archive.org that needs a free account.
+        let needs_archive_login = !v.can_download()
+            && v.parts.iter().flat_map(|p| &p.mirrors).any(|m| {
+                matches!(&m.fetch, romfetcher_core::Fetch::Browser { reason } if reason == LOGIN_NEEDED)
+            });
         let buttons = h_flex()
             .gap_2()
             .flex_none()
@@ -810,6 +850,17 @@ impl MainView {
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child("Setting up downloads for Vimm's Lair\u{2026}"),
+                )
+            })
+            .when(needs_archive_login, |el| {
+                el.child(
+                    Button::new(("archive-login", index))
+                        .label("Sign in to download")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_archive_sign_in(true, window, cx)
+                        })),
                 )
             })
             .when(v.can_download(), |el| {
@@ -1757,6 +1808,21 @@ impl Render for MainView {
             ))
             .w(px(540.))
             .children(self.sites_panel.clone());
+        let archive_sign_in = Popover::new("archive-sign-in-popup")
+            .anchor(Anchor::TopRight)
+            .open(self.archive_open)
+            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
+                this.show_archive_sign_in(*open, window, cx)
+            }))
+            .trigger(bar_button(
+                "archive-sign-in",
+                match archive_login::current() {
+                    Some(login) => format!("archive.org: {}", login.user),
+                    None => "Sign in to archive.org".into(),
+                },
+            ))
+            .w(px(420.))
+            .children(self.archive_panel.clone());
         // Filters and sort for the open tab.
         let me = cx.entity();
         let platforms = self.result_platforms();
@@ -1792,8 +1858,9 @@ impl Render for MainView {
             )
         };
         let mut filters = h_flex().gap_2().child(platform_menu);
-        // The right end of the filter row. It holds the torrent search
-        // controls on the Torrents tab, and it is empty on the other tab.
+        // The right end of the filter row. It holds the archive.org sign-in
+        // on the ROM & ISO tab and the torrent search controls on the
+        // Torrents tab.
         let mut right_end = h_flex().flex_1().justify_end().gap_2();
         match self.tab {
             ResultsTab::Sites => {
@@ -1832,6 +1899,7 @@ impl Render for MainView {
                         },
                     ),
                 );
+                right_end = right_end.child(archive_sign_in);
                 let current = self.site_sort;
                 let me_s = me.clone();
                 filters = filters.child(

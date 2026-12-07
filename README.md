@@ -56,7 +56,7 @@ folder) do not update.
 
 | Source | Search | Download | Notes |
 | --- | --- | --- | --- |
-| Internet Archive (No-Intro and Redump sets) | Local index of 84 sets (about 61,000 files) | Direct, CRC32 and SHA-1 checked | Some sets need an archive.org login; ROMFetcher then opens the page. |
+| Internet Archive (No-Intro and Redump sets) | Local index of 84 sets (about 61,000 files) | Direct, CRC32 and SHA-1 checked | 8 sets need a free archive.org account. Sign in to archive.org to download them (see below). |
 | Vimm's Lair (wiki rating 4/5) | Site search | Direct, all discs of a game | Each game page has a Cloudflare human check. FlareSolverr (it comes with torrent search) passes it in the background, once for each session. Without FlareSolverr, ROMFetcher opens the page in the browser. |
 | Planet Emulation (wiki rating 4/5) | Site search | Direct | Hosts homebrew, public-domain and freely distributable titles only. |
 | Torrents through Prowlarr (optional) | All public English sites in Prowlarr with console and PC games (1337x, Knaben, The Pirate Bay and more) | Built-in client, your torrent app, or Prowlarr's client | See "Torrent search". |
@@ -93,7 +93,7 @@ The window has a search box, a **Downloads** button at the top right, and two ta
 them. Each tab has its own row of filters and sort orders below the tabs.
 
 - **ROM & ISO Sites:** each game row shows the best version for your region and has a **Download**
-  button.
+  button. The right end of the filter row has **Sign in to archive.org** (see "archive.org sign-in").
 - **Torrents:** the results from the public torrent sites. When the ROM and ISO sites find nothing,
   ROMFetcher searches the torrent sites and opens this tab. When torrent search is off, the tab has
   a **Turn on** button and shows the setup steps. When it is on, the right end of the filter row has
@@ -114,6 +114,30 @@ with a longer wait each time. A new try, or **Resume** after **Pause**, continue
 already saved. **Cancel** deletes the partial file. The queue is in `queue.json` in the data folder,
 so it continues after a restart. `romfetcher-cli download` and the MCP server use the same retry
 rules. The strip below the results shows the downloads that run now.
+
+## archive.org sign-in
+
+Some archive.org sets let only signed-in users download: 8 of the 84 sets, with about 10,500 files
+(PlayStation Europe, Saturn, Dreamcast, Mega-CD, PC Engine CD, and parts of the PlayStation 2 and
+GameCube sets). Without a sign-in, their rows have **Sign in to download**, and a version from a
+different site comes first when one exists.
+
+1. Make a free account at [archive.org](https://archive.org/account/signup), if you do not have one.
+2. Click **Sign in to archive.org** at the right end of the ROM & ISO filter row (or **Sign in to
+   download** on a row).
+3. Type the email and the password of the account, then click **Sign in**.
+
+ROMFetcher signs in with the archive.org login service, the same service that the `ia` tool uses. It
+keeps only the two sign-in cookies, in `archive-login.json` in the data folder (on Linux and macOS,
+only your user can read the file). It does not keep the password. It sends the cookies to archive.org
+and its download servers only. The button then shows your archive.org name. Click it, then
+**Sign out**, to delete the cookies. From the command line:
+
+```sh
+romfetcher-cli archive sign-in you@example.com < password.txt   # the password comes from standard input
+romfetcher-cli archive status
+romfetcher-cli archive sign-out
+```
 
 ## Torrent search
 

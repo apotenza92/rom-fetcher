@@ -37,6 +37,11 @@ USAGE:
             prowlarr.url, prowlarr.api_key, prowlarr.indexers, prowlarr.min_seeders,
             torrent.action (file|builtin|open|prowlarr), torrent.bind_interface
   romfetcher-cli index [--refresh]
+  romfetcher-cli archive sign-in <email>
+      sign in to archive.org, for the sets that need a free account. The
+      password comes from standard input, for example from a password manager.
+      ROMFetcher keeps the sign-in cookie only, not the password.
+  romfetcher-cli archive [status|sign-out]
 
   romfetcher-cli prowlarr setup [--no-flaresolverr]
       install and start a Prowlarr (with FlareSolverr) on this computer, with
@@ -218,6 +223,7 @@ fn run() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        "archive" => archive_command(&args),
         "index" => {
             let engine = Engine::new(&paths, &settings);
             let stats = engine.archive.build_index(args.refresh, &|done, total| {
@@ -396,4 +402,39 @@ fn run() -> anyhow::Result<()> {
             std::process::exit(2);
         }
     }
+}
+
+/// `archive sign-in`, `archive sign-out` and `archive status`.
+fn archive_command(args: &Args) -> anyhow::Result<()> {
+    use romfetcher_core::sources::archive_login;
+    match args
+        .positional
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("status")
+    {
+        "sign-in" | "login" => {
+            let email = args
+                .positional
+                .get(2)
+                .context("archive sign-in needs the email of your archive.org account")?;
+            eprintln!("archive.org password (from standard input):");
+            let mut password = String::new();
+            std::io::stdin().read_line(&mut password)?;
+            let password = password.strip_suffix('\n').unwrap_or(&password);
+            let password = password.strip_suffix('\r').unwrap_or(password);
+            let user = archive_login::sign_in(email, password)?;
+            println!("signed in to archive.org as {user}");
+        }
+        "sign-out" | "logout" => {
+            archive_login::sign_out()?;
+            println!("signed out of archive.org");
+        }
+        "status" => match archive_login::current() {
+            Some(login) => println!("signed in to archive.org as {}", login.user),
+            None => println!("not signed in to archive.org"),
+        },
+        other => bail!("unknown archive command {other:?}: use sign-in, sign-out or status"),
+    }
+    Ok(())
 }
