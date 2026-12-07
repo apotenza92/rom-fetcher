@@ -6,7 +6,7 @@
   It shows how many downloads run or wait, and opens a Downloads page in place of the tabs and the
   results. The download location, with **Change** and **Open**, moved to that page, above the queue.
 - The two result tabs are one switch in the centre, without the underline style. The filters and
-  sort orders of the open tab are outlined buttons in the centre of their own row below the tabs,
+  sort orders of the open tab are outlined buttons at the left of their own row below the tabs,
   with no grey band.
 - The **Torrent settings** popup is gone. Its controls are on the Torrents tab:
   - When torrent search is off, the tab shows what it is, a **Turn on** button and the setup steps.

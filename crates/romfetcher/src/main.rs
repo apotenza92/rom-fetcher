@@ -1567,7 +1567,7 @@ impl Render for MainView {
         let muted = theme.muted_foreground;
         let torrents_on = self.torrents_on();
         // Every control in the filter row is the same small outlined
-        // button, which floats in the centre below the tabs.
+        // button.
         let bar_button =
             |id: &'static str, label: String| Button::new(id).label(label).small().outline();
         let note = |text: String| div().p_8().text_color(muted).child(text);
@@ -1960,15 +1960,14 @@ impl Render for MainView {
                     // The filters of the open tab, on their own row below
                     // the tabs, so that they clearly belong to that tab.
                     .child(
-                        // Two equal ends keep the filters in the centre of
-                        // the window.
+                        // The filters on the left, the torrent search
+                        // controls on the right.
                         h_flex()
                             .gap_2()
                             .px_4()
                             .pb_2()
                             .border_b_1()
                             .border_color(theme.border)
-                            .child(div().flex_1())
                             .child(filters)
                             .child(right_end),
                     )
