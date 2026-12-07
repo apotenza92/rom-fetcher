@@ -659,31 +659,64 @@ pub fn stop(paths: &AppPaths) {
     unix_stop(&l.root, &pids);
 }
 
-/// Stop each process and its process group (FlareSolverr's Chrome too).
+/// Stop each process and its process group, and every other process whose
+/// command line names ROMFetcher's folder. FlareSolverr's Chrome for Testing
+/// runs in process groups of its own, so the group signal does not reach it.
 /// Prowlarr can ignore SIGTERM on macOS, so a process that still runs after
-/// 5 seconds gets SIGKILL. A process whose command line does not name
-/// ROMFetcher's folder is not ROMFetcher's (its number was used again) and
-/// is not touched.
+/// 5 seconds gets SIGKILL. A pid from a pid file whose command line does not
+/// name ROMFetcher's folder is not ROMFetcher's (its number was used again)
+/// and is not touched.
 #[cfg(unix)]
 fn unix_stop(root: &Path, pids: &[u32]) {
-    let root = root.to_string_lossy().into_owned();
-    let ours: Vec<libc::pid_t> = pids
+    // A command line can show the folder as given or with symbolic links
+    // resolved (macOS shows /var/folders as /private/var/folders).
+    let mut roots = vec![root.to_string_lossy().into_owned()];
+    if let Ok(real) = std::fs::canonicalize(root) {
+        let real = real.to_string_lossy().into_owned();
+        if !roots.contains(&real) {
+            roots.push(real);
+        }
+    }
+    let names_root = |command: &str| roots.iter().any(|r| command.contains(r.as_str()));
+    let groups: Vec<libc::pid_t> = pids
         .iter()
         .filter(|pid| {
             Command::new("ps")
                 .args(["-p", &pid.to_string(), "-o", "command="])
                 .output()
-                .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&root))
+                .is_ok_and(|out| names_root(&String::from_utf8_lossy(&out.stdout)))
         })
         .filter_map(|pid| libc::pid_t::try_from(*pid).ok())
         .collect();
-    // Each program runs in its own process group, whose number is its pid.
+    let me = libc::pid_t::try_from(std::process::id()).unwrap_or(0);
+    let others: Vec<libc::pid_t> = Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let (pid, command) = line.trim_start().split_once(' ')?;
+                    let pid = pid.parse::<libc::pid_t>().ok()?;
+                    (pid != me && !groups.contains(&pid) && names_root(command)).then_some(pid)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let all: Vec<libc::pid_t> = groups.iter().chain(&others).copied().collect();
     let signal_all = |signal| {
-        for &pid in &ours {
+        // Each program from a pid file runs in its own process group, whose
+        // number is its pid.
+        for &pid in &groups {
             unsafe {
                 if libc::kill(-pid, signal) != 0 {
                     libc::kill(pid, signal);
                 }
+            }
+        }
+        for &pid in &others {
+            unsafe {
+                libc::kill(pid, signal);
             }
         }
     };
@@ -696,10 +729,10 @@ fn unix_stop(root: &Path, pids: &[u32]) {
     };
     signal_all(libc::SIGTERM);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while ours.iter().any(|&pid| running(pid)) && Instant::now() < deadline {
+    while all.iter().any(|&pid| running(pid)) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if ours.iter().any(|&pid| running(pid)) {
+    if all.iter().any(|&pid| running(pid)) {
         signal_all(libc::SIGKILL);
     }
 }
@@ -799,6 +832,20 @@ fn spawn_detached(mut cmd: Command, log: &Path) -> anyhow::Result<u32> {
         use std::os::unix::process::CommandExt as _;
         // A new process group, so that Ctrl+C in the terminal does not stop it.
         cmd.process_group(0);
+        // A child gets the signal mask of the thread that starts it. The
+        // window starts the programs from a background thread that blocks
+        // most signals, and a blocked SIGTERM does not stop Prowlarr or
+        // FlareSolverr. Clear the mask so that SIGTERM works.
+        unsafe {
+            cmd.pre_exec(|| {
+                let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+                libc::sigemptyset(set.as_mut_ptr());
+                match libc::pthread_sigmask(libc::SIG_SETMASK, set.as_ptr(), std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    e => Err(std::io::Error::from_raw_os_error(e)),
+                }
+            });
+        }
     }
     let child = cmd.spawn().context("could not start the program")?;
     Ok(child.id())
