@@ -86,10 +86,20 @@ pub fn current_install() -> Option<Install> {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let exe = fs::canonicalize(&exe).unwrap_or(exe);
+    let exe = plain_path(fs::canonicalize(&exe).unwrap_or(exe));
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
     let home = dirs::home_dir();
     install_for(&exe, appimage.as_deref(), home.as_deref())
+}
+
+/// On Windows, `canonicalize` gives `\\?\C:\...`. PowerShell does not
+/// accept this form in Test-Path and Start-Process, so remove the prefix.
+fn plain_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
+    }
 }
 
 fn install_for(exe: &Path, appimage: Option<&Path>, home: Option<&Path>) -> Option<Install> {
@@ -638,6 +648,17 @@ mod tests {
     fn development_builds_do_not_update() {
         let exe = Path::new("/home/u/rom-fetcher/target/release/romfetcher");
         assert_eq!(install_for(exe, None, Some(Path::new("/home/u"))), None);
+    }
+
+    #[test]
+    fn plain_paths() {
+        assert_eq!(
+            plain_path(PathBuf::from(r"\\?\C:\Users\u\ROMFetcher\romfetcher.exe")),
+            PathBuf::from(r"C:\Users\u\ROMFetcher\romfetcher.exe")
+        );
+        let unc = PathBuf::from(r"\\?\UNC\server\share\romfetcher.exe");
+        assert_eq!(plain_path(unc.clone()), unc);
+        assert_eq!(plain_path(PathBuf::from("/usr/bin/x")), PathBuf::from("/usr/bin/x"));
     }
 
     #[test]

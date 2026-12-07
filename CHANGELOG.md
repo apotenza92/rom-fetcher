@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.3
+
+- On Windows, the automatic update now puts the new version in place and starts the app again.
+  In 0.0.2, the update script got the app folder in the `\\?\C:\...` form, which PowerShell does
+  not accept, so the update stopped. Windows copies of 0.0.2 do not update: install 0.0.3 by hand
+  one time. macOS and Linux were not affected.
+
 ## 0.0.2
 
 - ROMFetcher updates itself, with no questions. It checks for a new release every 10 minutes and
