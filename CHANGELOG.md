@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.5
 
 - **Sign in to archive.org** on the ROM & ISO tab. 8 archive.org sets (about 10,500 files, for example
   PlayStation Europe, Saturn and Dreamcast) need a free archive.org account. With a sign-in, they
