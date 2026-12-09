@@ -11,10 +11,12 @@ The script writes two SVG files, renders them with a Chromium-based browser
 in headless mode (set CHROME to its path if it is not found), and then
 writes these files:
 
-- assets/icon.png: 1024 px, with a rounded body and a margin (Windows,
-  Linux and the macOS icon.icns for macOS 12 to 15).
+- assets/icon.png: 1024 px, with a rounded body and a margin (Linux and
+  the macOS icon.icns for macOS 12 to 15).
 - assets/icon-256.png: 256 px (Linux).
-- assets/icon.ico: 16 to 256 px (Windows).
+- assets/icon.ico: 16 to 256 px (Windows). The body fills the whole square
+  and has a light edge, and the cartridge is larger, so that the icon has
+  the same size as other icons on the taskbar.
 - packaging/macos/ROMFetcher.icon/Assets/artwork.png: full-bleed artwork for
   macOS 26, which masks it to its own icon shape.
 """
@@ -232,6 +234,17 @@ FULL = svg(
     + "</g>"
 )
 
+# Windows: the body fills the whole square, with a light edge, so that it is
+# visible on a dark taskbar. The cartridge fills the width of the body.
+CX, CY = 102 + 400 * 1.025, 243 + 262 * 1.025  # the centre of the cartridge
+WINDOWS = svg(
+    '<rect x="8" y="8" width="1008" height="1008" rx="180" fill="url(#bg)" '
+    'stroke="#7C83E0" stroke-opacity="0.75" stroke-width="16"/>'
+    f'<g transform="translate(512 512) scale(1.19) translate({-CX:.1f} {-CY:.1f})">'
+    + CARTRIDGE
+    + "</g>"
+)
+
 
 def chrome() -> str:
     candidates = [
@@ -271,18 +284,21 @@ def render(svg_text: str, out: Path, work: Path) -> None:
 def main() -> None:
     (SOURCE / "icon.svg").write_text(ROUNDED, encoding="utf-8")
     (SOURCE / "icon-full-bleed.svg").write_text(FULL, encoding="utf-8")
+    (SOURCE / "icon-windows.svg").write_text(WINDOWS, encoding="utf-8")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         rounded = work / "rounded.png"
         full = work / "full.png"
         render(ROUNDED, rounded, work)
         render(FULL, full, work)
+        windows = work / "windows.png"
+        render(WINDOWS, windows, work)
         icon = Image.open(rounded).convert("RGBA")
         icon.save(ROOT / "assets" / "icon.png", optimize=True)
         icon.resize((256, 256), Image.LANCZOS).save(
             ROOT / "assets" / "icon-256.png", optimize=True
         )
-        icon.save(
+        Image.open(windows).convert("RGBA").save(
             ROOT / "assets" / "icon.ico",
             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
         )

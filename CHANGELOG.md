@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The Windows icon is larger. Its dark blue body fills the whole square and has a light edge, and
+  the cartridge is larger. Earlier, the body had a margin and was almost invisible on a dark taskbar,
+  so the icon looked smaller than other icons.
+
 ## 0.0.5
 
 - **Sign in to archive.org** on the ROM & ISO tab. 8 archive.org sets (about 10,500 files, for example
