@@ -126,7 +126,7 @@ const TORRENT_COLUMNS: [TorrentColumn; 5] = [
     TorrentColumn::Age,
 ];
 /// The width of the buttons at the end of a torrent row.
-const TORRENT_BUTTONS_WIDTH: f32 = 156.;
+const TORRENT_BUTTONS_WIDTH: f32 = 166.;
 
 struct MainView {
     paths: AppPaths,
@@ -1062,7 +1062,8 @@ impl MainView {
                         Button::new(("torrent", index))
                             .label(label)
                             .small()
-                            .primary()
+                            .outline()
+                            .w(px(80.))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.get_torrent(index, cx)),
                             ),
@@ -1072,6 +1073,7 @@ impl MainView {
                             .label("Magnet")
                             .small()
                             .outline()
+                            .w(px(80.))
                             .on_click(cx.listener(move |this, _, _, cx| this.magnet(index, cx))),
                     ),
             )
@@ -1764,18 +1766,24 @@ fn row(
         .child(button)
 }
 
-/// The age of a torrent from its date (`2023-12-11T...`): `5 days`,
-/// `3 months` or `2 years`.
+/// The age of a torrent from its date (`2023-12-11T05:25:23Z`): `5 days`,
+/// `3 months` or `2 years`. Prowlarr gives the search time when a site has
+/// no date, so a date in the last 10 minutes shows as unknown.
 fn age(published: &str) -> Option<String> {
-    let date = published.get(..10)?;
-    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let number = |range: std::ops::Range<usize>| published.get(range)?.parse::<i64>().ok();
+    let days = days_from_civil(number(0..4)?, number(5..7)?, number(8..10)?);
+    let time = number(11..13).unwrap_or(0) * 3600
+        + number(14..16).unwrap_or(0) * 60
+        + number(17..19).unwrap_or(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
-        .as_secs() as i64
-        / 86_400;
-    let days = (now - days_from_civil(y, m, d)).max(0);
+        .as_secs() as i64;
+    let seconds = now - (days * 86_400 + time);
+    if seconds < 600 {
+        return None;
+    }
+    let days = seconds / 86_400;
     let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     Some(match days {
         0 => "Today".into(),

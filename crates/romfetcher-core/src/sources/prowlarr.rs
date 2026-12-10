@@ -565,6 +565,13 @@ fn merge(hits: Vec<TorrentHit>) -> Vec<TorrentHit> {
                         o.info_url = hit.info_url;
                     }
                 }
+                // Some sites give no date, and Prowlarr then gives the search
+                // time. The oldest date is the best guess.
+                if let Some(date) = hit.published
+                    && o.published.as_ref().is_none_or(|d| date < *d)
+                {
+                    o.published = Some(date);
+                }
                 if o.link.magnet.is_none() {
                     o.link.magnet = hit.link.magnet;
                 }
