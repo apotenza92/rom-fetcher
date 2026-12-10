@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.7
 
 - **Torrent links work again.** The current Prowlarr gives a magnet link as a Prowlarr URL, and
   ROMFetcher discarded it. Most torrents then failed with "the result has no magnet link and no
