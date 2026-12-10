@@ -257,7 +257,7 @@ impl MainView {
             torrents: Vec::new(),
             tab: ResultsTab::Sites,
             site_sort: SiteSort::Match,
-            torrent_sort: None,
+            torrent_sort: Some((TorrentColumn::Seeders, true)),
             platform: None,
             region: None,
             show_packs: true,

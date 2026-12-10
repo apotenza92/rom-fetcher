@@ -168,8 +168,9 @@ a platform, packs (full sets) are marked, and equal torrents from different inde
 Torrents with different info hashes stay as different rows.
 
 The Torrents tab is a table with the columns **Name**, **Size**, **Seeders**, **Leechers** and **Age**.
-Click a column header to sort by it. Click it again to sort the other way, and a third time to sort by
-the best match again. Click a name to open the torrent's page on its site. Each row has two buttons:
+The table starts sorted by seeders, the most first. Click a column header to sort by it. Click it again
+to sort the other way, and a third time to sort by the best match. **Best match** at the right end of
+the headers also sorts by the best match. Click a name to open the torrent's page on its site. Each row has two buttons:
 
 - The first button does the `torrent.action` below (for example **.torrent**).
 - **Magnet** copies the magnet link to the clipboard and opens it in your torrent app, if there is one.

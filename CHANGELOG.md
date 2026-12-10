@@ -9,7 +9,7 @@
   same title and size. It showed the numbers of one torrent and the page of the other. Torrents with
   different info hashes now stay apart. A merged row shows the numbers and the page of the same site.
 - The Torrents tab is a **table** with Name, Size, Seeders, Leechers and Age columns. Click a column
-  header to sort by it. The Sort menu on that tab is gone.
+  header to sort by it. The table starts sorted by seeders. The Sort menu on that tab is gone.
 - Each torrent row has a **Magnet** button. It copies the magnet link and opens it in your torrent
   app. `romfetcher-cli download ... --pick tN --magnet` prints it.
 - Titles that a site cuts ("... (CUSA03173) P...") get their missing words from the page URL.
