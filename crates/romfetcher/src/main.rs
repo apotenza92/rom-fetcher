@@ -33,7 +33,7 @@ use romfetcher_core::queue::{AddError, ItemView, Queue, Snapshot, State, Task};
 use romfetcher_core::settings::TorrentAction;
 use romfetcher_core::sources::archive_login;
 use romfetcher_core::sources::internet_archive::LOGIN_NEEDED;
-use romfetcher_core::sources::prowlarr::TorrentHit;
+use romfetcher_core::sources::prowlarr::{self, TorrentHit};
 use romfetcher_core::update::{self, Install, Prepared};
 use romfetcher_core::{AppPaths, Engine, GameGroup, Platform, Region, Settings, SourceId};
 use setup::{SetupState, SharedSetup, SitesPanel};
@@ -79,34 +79,54 @@ impl SiteSort {
     }
 }
 
+/// A column of the torrent table. A click on its header sorts by it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TorrentSort {
-    Match,
+enum TorrentColumn {
+    Name,
+    Size,
     Seeders,
-    Largest,
-    Smallest,
-    Newest,
+    Leechers,
+    Age,
 }
 
-impl TorrentSort {
-    const ALL: [TorrentSort; 5] = [
-        TorrentSort::Match,
-        TorrentSort::Seeders,
-        TorrentSort::Largest,
-        TorrentSort::Smallest,
-        TorrentSort::Newest,
-    ];
-
+impl TorrentColumn {
     fn label(self) -> &'static str {
         match self {
-            TorrentSort::Match => "Best match",
-            TorrentSort::Seeders => "Most seeders",
-            TorrentSort::Largest => "Largest",
-            TorrentSort::Smallest => "Smallest",
-            TorrentSort::Newest => "Newest",
+            TorrentColumn::Name => "Name",
+            TorrentColumn::Size => "Size",
+            TorrentColumn::Seeders => "Seeders",
+            TorrentColumn::Leechers => "Leechers",
+            TorrentColumn::Age => "Age",
+        }
+    }
+
+    /// The first click sorts names A to Z, ages from the newest, and the
+    /// other numbers from the largest.
+    fn starts_descending(self) -> bool {
+        !matches!(self, TorrentColumn::Name | TorrentColumn::Age)
+    }
+
+    /// The width of the column. The name column takes the rest.
+    fn width(self) -> Option<Pixels> {
+        match self {
+            TorrentColumn::Name => None,
+            TorrentColumn::Size => Some(px(76.)),
+            TorrentColumn::Seeders => Some(px(68.)),
+            TorrentColumn::Leechers => Some(px(72.)),
+            TorrentColumn::Age => Some(px(76.)),
         }
     }
 }
+
+const TORRENT_COLUMNS: [TorrentColumn; 5] = [
+    TorrentColumn::Name,
+    TorrentColumn::Size,
+    TorrentColumn::Seeders,
+    TorrentColumn::Leechers,
+    TorrentColumn::Age,
+];
+/// The width of the buttons at the end of a torrent row.
+const TORRENT_BUTTONS_WIDTH: f32 = 156.;
 
 struct MainView {
     paths: AppPaths,
@@ -127,7 +147,9 @@ struct MainView {
     torrents: Vec<TorrentHit>,
     tab: ResultsTab,
     site_sort: SiteSort,
-    torrent_sort: TorrentSort,
+    /// The sort column of the torrent table and true for descending.
+    /// `None` sorts by the best match.
+    torrent_sort: Option<(TorrentColumn, bool)>,
     /// Filters. `None` shows all.
     platform: Option<Platform>,
     region: Option<Region>,
@@ -235,7 +257,7 @@ impl MainView {
             torrents: Vec::new(),
             tab: ResultsTab::Sites,
             site_sort: SiteSort::Match,
-            torrent_sort: TorrentSort::Match,
+            torrent_sort: None,
             platform: None,
             region: None,
             show_packs: true,
@@ -353,7 +375,7 @@ impl MainView {
             let result = cx
                 .background_spawn(async move {
                     engine.prowlarr(&settings).map(|p| {
-                        p.search(
+                        p.search_report(
                             &query,
                             &settings.prowlarr.indexers,
                             settings.prowlarr.min_seeders,
@@ -367,9 +389,17 @@ impl MainView {
                 }
                 this.torrents_pending = false;
                 this.torrents_status = Some(match result {
-                    Some(Ok(hits)) => {
-                        this.torrents = hits;
-                        String::new()
+                    Some(Ok(report)) => {
+                        this.torrents = report.hits;
+                        if report.missed.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "Not answering in {} s: {}",
+                                prowlarr::SITE_WAIT.as_secs(),
+                                report.missed.join(", ")
+                            )
+                        }
                     }
                     Some(Err(e)) => format!("Torrent search failed: {e:#}"),
                     None => "Torrent search is off.".into(),
@@ -468,18 +498,36 @@ impl MainView {
             .map(|(i, _)| i)
             .collect();
         let t = &self.torrents;
-        match self.torrent_sort {
-            TorrentSort::Match => {}
-            TorrentSort::Seeders => {
-                out.sort_by_key(|i| std::cmp::Reverse(t[*i].seeders.unwrap_or(0)))
-            }
-            TorrentSort::Largest => out.sort_by_key(|i| std::cmp::Reverse(t[*i].size.unwrap_or(0))),
-            TorrentSort::Smallest => out.sort_by_key(|i| t[*i].size.unwrap_or(u64::MAX)),
-            TorrentSort::Newest => {
-                out.sort_by_key(|i| std::cmp::Reverse(t[*i].published.clone().unwrap_or_default()))
-            }
+        if let Some((column, descending)) = self.torrent_sort {
+            out.sort_by(|a, b| {
+                let (a, b) = (&t[*a], &t[*b]);
+                let order = match column {
+                    TorrentColumn::Name => {
+                        a.raw_title.to_lowercase().cmp(&b.raw_title.to_lowercase())
+                    }
+                    TorrentColumn::Size => a.size.cmp(&b.size),
+                    TorrentColumn::Seeders => a.seeders.cmp(&b.seeders),
+                    TorrentColumn::Leechers => a.leechers.cmp(&b.leechers),
+                    // An older date is a greater age.
+                    TorrentColumn::Age => b.published.cmp(&a.published),
+                };
+                if descending { order.reverse() } else { order }
+            });
         }
         out
+    }
+
+    /// A click on a column header: sort by that column, then the other way,
+    /// then by the best match again.
+    fn sort_torrents_by(&mut self, column: TorrentColumn, cx: &mut Context<Self>) {
+        let first = column.starts_descending();
+        self.torrent_sort = match self.torrent_sort {
+            Some((c, d)) if c == column && d == first => Some((column, !first)),
+            Some((c, _)) if c == column => None,
+            _ => Some((column, first)),
+        };
+        self.reset_rows();
+        cx.notify();
     }
 
     /// The platforms in the results of the open tab, by name.
@@ -570,6 +618,45 @@ impl MainView {
             },
             cx,
         );
+    }
+
+    /// Get the magnet link of a torrent, copy it to the clipboard and open
+    /// it in the torrent app.
+    fn magnet(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.torrents.get(index).cloned() else {
+            return;
+        };
+        self.notice = "Getting the magnet link\u{2026}".into();
+        cx.notify();
+        let engine = self.engine.clone();
+        let settings = self.settings.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let p = engine.prowlarr(&settings);
+                    prowlarr::magnet_link(&hit.link, p.as_ref())
+                        .map(|m| (m, romfetcher_core::torrent::handler()))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.notice = match result {
+                    Ok((magnet, app)) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(magnet.clone()));
+                        match app {
+                            Some(app) => {
+                                cx.open_url(&magnet);
+                                format!("Copied the magnet link and opened it in {app}.").into()
+                            }
+                            None => "Copied the magnet link. Paste it in your torrent app.".into(),
+                        }
+                    }
+                    Err(e) => format!("Could not get the magnet link: {e:#}").into(),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Redraw while downloads or the setup run.
@@ -890,58 +977,157 @@ impl MainView {
         )
     }
 
+    /// One row of the torrent table.
     fn render_torrent(
         &self,
         index: usize,
         t: &TorrentHit,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = cx.theme();
         let count = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or("?".into());
-        let date = t
-            .published
-            .as_deref()
-            .and_then(|d| d.get(..10))
-            .map(|d| format!(" \u{b7} {d}"))
-            .unwrap_or_default();
-        let detail = format!(
-            "{}{} \u{b7} {} seeders \u{b7} {} leechers \u{b7} {}{date}",
-            if t.pack { "Full set \u{b7} " } else { "" },
-            t.size.map(human_size).unwrap_or("? MB".into()),
-            count(t.seeders),
-            count(t.leechers),
-            t.indexers.join(", ")
-        );
+        let mut detail = vec![t.platform.name().to_string()];
+        if t.pack {
+            detail.push("Full set".into());
+        }
+        detail.push(t.indexers.join(", "));
         let label = match self.settings.torrent.action {
             TorrentAction::Builtin if !t.pack => "Download",
-            TorrentAction::Builtin | TorrentAction::File => "Get .torrent",
-            TorrentAction::Open => "Open in torrent app",
-            TorrentAction::Prowlarr => "Send to Prowlarr",
+            TorrentAction::Builtin | TorrentAction::File => ".torrent",
+            TorrentAction::Open => "Open",
+            TorrentAction::Prowlarr => "Send",
         };
-        // The full torrent name: it shows the dump format and the region.
-        row(
-            t.raw_title.clone(),
-            t.platform.name().to_string(),
-            detail,
-            h_flex()
-                .gap_2()
+        let cell = |column: TorrentColumn, text: String| {
+            div()
                 .flex_none()
-                .child(
-                    Button::new(("torrent", index))
-                        .label(label)
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(move |this, _, _, cx| this.get_torrent(index, cx))),
+                .when_some(column.width(), |el, w| el.w(w))
+                .text_sm()
+                .text_right()
+                .child(text)
+        };
+        // The full torrent name: it shows the dump format and the region. A
+        // click on it opens the site's page.
+        let page = t.info_url.clone();
+        let name = div()
+            .id(("torrent-name", index))
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .truncate()
+            .child(t.raw_title.clone())
+            .when_some(page, |el, url| {
+                el.cursor_pointer()
+                    .hover(|s| s.underline())
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            });
+        h_flex()
+            .id(("torrent-row", index))
+            .gap_3()
+            .px_4()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                v_flex().flex_1().min_w_0().child(name).child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(detail.join(" \u{b7} ")),
+                ),
+            )
+            .child(cell(
+                TorrentColumn::Size,
+                t.size.map(human_size).unwrap_or("?".into()),
+            ))
+            .child(
+                cell(TorrentColumn::Seeders, count(t.seeders))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.success),
+            )
+            .child(cell(TorrentColumn::Leechers, count(t.leechers)).text_color(theme.danger))
+            .child(
+                cell(
+                    TorrentColumn::Age,
+                    t.published.as_deref().and_then(age).unwrap_or("?".into()),
                 )
-                .when_some(t.info_url.clone(), |el, url| {
-                    el.child(
-                        Button::new(("torrent-page", index))
-                            .label("Open page")
+                .text_color(theme.muted_foreground),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(px(TORRENT_BUTTONS_WIDTH))
+                    .justify_end()
+                    .gap_1()
+                    .child(
+                        Button::new(("torrent", index))
+                            .label(label)
+                            .small()
+                            .primary()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.get_torrent(index, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new(("magnet", index))
+                            .label("Magnet")
                             .small()
                             .outline()
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_click(cx.listener(move |this, _, _, cx| this.magnet(index, cx))),
+                    ),
+            )
+    }
+
+    /// The column headers of the torrent table. A click sorts by a column.
+    fn render_torrent_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mut header = h_flex()
+            .gap_3()
+            .px_4()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground);
+        for column in TORRENT_COLUMNS {
+            let arrow = match self.torrent_sort {
+                Some((c, true)) if c == column => " \u{25bc}",
+                Some((c, false)) if c == column => " \u{25b2}",
+                _ => "",
+            };
+            let active = !arrow.is_empty();
+            let title = div()
+                .id(SharedString::from(format!("sort-{}", column.label())))
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.foreground))
+                .when(active, |el| el.text_color(theme.foreground))
+                .child(format!("{}{arrow}", column.label()))
+                .on_click(cx.listener(move |this, _, _, cx| this.sort_torrents_by(column, cx)));
+            header = header.child(match column.width() {
+                None => h_flex().flex_1().min_w_0().child(title),
+                Some(w) => h_flex().flex_none().w(w).justify_end().child(title),
+            });
+        }
+        header.child(
+            div()
+                .flex_none()
+                .w(px(TORRENT_BUTTONS_WIDTH))
+                .text_right()
+                .when(self.torrent_sort.is_some(), |el| {
+                    el.child(
+                        div()
+                            .id("sort-best")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme.foreground))
+                            .child("Best match")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.torrent_sort = None;
+                                this.reset_rows();
+                                cx.notify();
+                            })),
                     )
                 }),
-            cx,
         )
     }
 
@@ -1578,6 +1764,38 @@ fn row(
         .child(button)
 }
 
+/// The age of a torrent from its date (`2023-12-11T...`): `5 days`,
+/// `3 months` or `2 years`.
+fn age(published: &str) -> Option<String> {
+    let date = published.get(..10)?;
+    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64
+        / 86_400;
+    let days = (now - days_from_civil(y, m, d)).max(0);
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    Some(match days {
+        0 => "Today".into(),
+        1..31 => plural(days, "day"),
+        31..365 => plural(days / 30, "month"),
+        _ => plural(days / 365, "year"),
+    })
+}
+
+/// Days from 1970-01-01 to a date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
@@ -1602,6 +1820,8 @@ impl Render for MainView {
         let note = |text: String| div().p_8().text_color(muted).child(text);
 
         let mut list = v_flex().flex_none();
+        // The column headers of the torrent table stay above the rows.
+        let mut torrent_header = None;
         let mut shown = 0;
         let mut total = 0;
         // The progress or the errors of the open tab, above its results.
@@ -1613,8 +1833,11 @@ impl Render for MainView {
             }
             ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
         };
+        // The notes of the open tab stay above the results and the column
+        // headers.
+        let mut top = v_flex().flex_none();
         if self.auto_torrents && self.tab == ResultsTab::Torrents {
-            list = list.child(
+            top = top.child(
                 div()
                     .px_4()
                     .pt_3()
@@ -1624,7 +1847,7 @@ impl Render for MainView {
             );
         }
         if let Some(text) = tab_status {
-            list = list.child(
+            top = top.child(
                 div()
                     .px_4()
                     .pt_3()
@@ -1728,6 +1951,9 @@ impl Render for MainView {
                     } else {
                         "No torrents with these filters.".into()
                     }));
+                }
+                if !visible.is_empty() {
+                    torrent_header = Some(self.render_torrent_header(cx).into_any_element());
                 }
                 let rows: Vec<AnyElement> = visible
                     .iter()
@@ -1942,29 +2168,6 @@ impl Render for MainView {
                         cx.notify();
                     })),
                 );
-                let current = self.torrent_sort;
-                let me_s = me.clone();
-                filters = filters.child(
-                    bar_button("torrent-sort", format!("Sort: {}", current.label())).dropdown_menu(
-                        move |menu, window, _| {
-                            TorrentSort::ALL.iter().fold(menu, |menu, s| {
-                                let s = *s;
-                                menu.item(
-                                    PopupMenuItem::new(s.label())
-                                        .checked(current == s)
-                                        .on_click(window.listener_for(
-                                            &me_s,
-                                            move |this, _, _, cx| {
-                                                this.torrent_sort = s;
-                                                this.reset_rows();
-                                                cx.notify();
-                                            },
-                                        )),
-                                )
-                            })
-                        },
-                    ),
-                );
                 // The torrent search controls belong to the Torrents tab
                 // only, at the right end of its row.
                 if torrents_on {
@@ -2019,6 +2222,8 @@ impl Render for MainView {
                             .child(filters)
                             .child(right_end),
                     )
+                    .child(top)
+                    .children(torrent_header)
                     .child(
                         div().flex_1().min_h_0().child(
                             div()

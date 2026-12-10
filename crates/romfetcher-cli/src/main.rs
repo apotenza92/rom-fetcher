@@ -23,7 +23,7 @@ USAGE:
       --pick t2 saves the .torrent file of torrent 2 (no game data downloads).
       --builtin downloads it with the built-in client, --file NAME gets one file
       from a pack with it, --open opens it in your torrent app, --send sends it
-      to Prowlarr's client.
+      to Prowlarr's client, --magnet prints its magnet link.
   romfetcher-cli files <query> --pick t2 [--json]   list the files in a torrent
   romfetcher-cli torrent <magnet or .torrent URL> [--file NAME] [--list] [--builtin|--open] [--dir PATH]
       get any torrent with the same actions
@@ -70,6 +70,7 @@ struct Args {
     action: Option<romfetcher_core::settings::TorrentAction>,
     flaresolverr: bool,
     list: bool,
+    magnet: bool,
 }
 
 fn parse_args() -> anyhow::Result<Args> {
@@ -86,6 +87,7 @@ fn parse_args() -> anyhow::Result<Args> {
         action: None,
         flaresolverr: true,
         list: false,
+        magnet: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -105,6 +107,7 @@ fn parse_args() -> anyhow::Result<Args> {
             "--save" => args.action = Some(romfetcher_core::settings::TorrentAction::File),
             "--no-flaresolverr" => args.flaresolverr = false,
             "--list" => args.list = true,
+            "--magnet" => args.magnet = true,
             "-V" | "--version" => {
                 println!("romfetcher-cli {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -320,6 +323,13 @@ fn run() -> anyhow::Result<()> {
                 let torrents = api::filter_torrents(outcome.torrents, args.platform.as_deref());
                 let hit = api::find_torrent(&torrents, pick)
                     .with_context(|| format!("no torrent {pick} for {rest:?}"))?;
+                if args.magnet {
+                    let p = engine.prowlarr(&settings);
+                    let magnet =
+                        romfetcher_core::sources::prowlarr::magnet_link(&hit.link, p.as_ref())?;
+                    println!("{magnet}");
+                    return Ok(());
+                }
                 return torrent_cmd::get(
                     &engine,
                     &paths,

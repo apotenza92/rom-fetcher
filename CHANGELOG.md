@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Torrent links work again.** The current Prowlarr gives a magnet link as a Prowlarr URL, and
+  ROMFetcher discarded it. Most torrents then failed with "the result has no magnet link and no
+  download URL". If a site gives no working link, ROMFetcher now makes the magnet link from the info hash.
+- **The seeder and leecher numbers match the site.** ROMFetcher merged different torrents that had the
+  same title and size. It showed the numbers of one torrent and the page of the other. Torrents with
+  different info hashes now stay apart. A merged row shows the numbers and the page of the same site.
+- The Torrents tab is a **table** with Name, Size, Seeders, Leechers and Age columns. Click a column
+  header to sort by it. The Sort menu on that tab is gone.
+- Each torrent row has a **Magnet** button. It copies the magnet link and opens it in your torrent
+  app. `romfetcher-cli download ... --pick tN --magnet` prints it.
+- Titles that a site cuts ("... (CUSA03173) P...") get their missing words from the page URL.
+- New platforms for torrents: PlayStation 4, PlayStation 5 and PC (Windows).
+- Each torrent site gets 20 seconds instead of 12. The tab names the sites that did not answer.
+
 ## 0.0.6
 
 - The Windows icon is larger. Its dark blue body fills the whole square and has a light edge, and

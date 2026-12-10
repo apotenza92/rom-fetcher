@@ -165,6 +165,14 @@ http://127.0.0.1:19697 while the programs run to add more indexers.
 
 Torrent titles are cleaned (`Super.Mario.3D.World.USA.WiiU-PoWeRUp` gives `Super Mario 3D World`), each gets
 a platform, packs (full sets) are marked, and equal torrents from different indexers become one row.
+Torrents with different info hashes stay as different rows.
+
+The Torrents tab is a table with the columns **Name**, **Size**, **Seeders**, **Leechers** and **Age**.
+Click a column header to sort by it. Click it again to sort the other way, and a third time to sort by
+the best match again. Click a name to open the torrent's page on its site. Each row has two buttons:
+
+- The first button does the `torrent.action` below (for example **.torrent**).
+- **Magnet** copies the magnet link to the clipboard and opens it in your torrent app, if there is one.
 
 What happens with a torrent (setting `torrent.action`):
 
@@ -214,6 +222,7 @@ romfetcher-cli download "mario kart wii" --pick t1     # built-in client
 romfetcher-cli files "no-intro nintendo 64" --pick t1  # list the files in a pack
 romfetcher-cli download "no-intro nintendo 64" --pick t1 --file "GoldenEye 007 (USA)"
 romfetcher-cli download "mario kart wii" --pick t1 --open   # open in your torrent app
+romfetcher-cli download "mario kart wii" --pick t1 --magnet # print the magnet link
 romfetcher-cli torrent "magnet:?xt=..." --list         # any magnet link or .torrent URL
 ```
 

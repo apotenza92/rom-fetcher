@@ -185,6 +185,16 @@ pub const PLATFORMS: &[PlatformInfo] = &[
         &["ps3", "playstation 3", "playstation3"],
     ),
     p(
+        "ps4",
+        "PlayStation 4",
+        &["ps4", "playstation 4", "playstation4"],
+    ),
+    p(
+        "ps5",
+        "PlayStation 5",
+        &["ps5", "playstation 5", "playstation5"],
+    ),
+    p(
         "psp",
         "PlayStation Portable",
         &["psp", "playstation portable"],
@@ -223,6 +233,7 @@ pub const PLATFORMS: &[PlatformInfo] = &[
         "PC (DOS)",
         &["dos", "pc", "ms-dos", "pc dos", "msdos"],
     ),
+    p("win", "PC (Windows)", &["windows", "pc windows"]),
     p("3do", "3DO", &["3do", "panasonic 3do"]),
     p("cdi", "Philips CD-i", &["cd-i", "cdi", "philips cd-i"]),
 ];
