@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Each torrent row has one **Get** button. It opens a menu with **Download .torrent file** (or the
+  other `torrent.action`) and **Open magnet link**.
+- The torrent table has no "Best match" order. A second click on a column header sorts the other way.
+
 ## 0.0.7
 
 - **Torrent links work again.** The current Prowlarr gives a magnet link as a Prowlarr URL, and

@@ -126,7 +126,7 @@ const TORRENT_COLUMNS: [TorrentColumn; 5] = [
     TorrentColumn::Age,
 ];
 /// The width of the buttons at the end of a torrent row.
-const TORRENT_BUTTONS_WIDTH: f32 = 166.;
+const TORRENT_BUTTONS_WIDTH: f32 = 84.;
 
 struct MainView {
     paths: AppPaths,
@@ -148,8 +148,7 @@ struct MainView {
     tab: ResultsTab,
     site_sort: SiteSort,
     /// The sort column of the torrent table and true for descending.
-    /// `None` sorts by the best match.
-    torrent_sort: Option<(TorrentColumn, bool)>,
+    torrent_sort: (TorrentColumn, bool),
     /// Filters. `None` shows all.
     platform: Option<Platform>,
     region: Option<Region>,
@@ -257,7 +256,7 @@ impl MainView {
             torrents: Vec::new(),
             tab: ResultsTab::Sites,
             site_sort: SiteSort::Match,
-            torrent_sort: Some((TorrentColumn::Seeders, true)),
+            torrent_sort: (TorrentColumn::Seeders, true),
             platform: None,
             region: None,
             show_packs: true,
@@ -498,33 +497,28 @@ impl MainView {
             .map(|(i, _)| i)
             .collect();
         let t = &self.torrents;
-        if let Some((column, descending)) = self.torrent_sort {
-            out.sort_by(|a, b| {
-                let (a, b) = (&t[*a], &t[*b]);
-                let order = match column {
-                    TorrentColumn::Name => {
-                        a.raw_title.to_lowercase().cmp(&b.raw_title.to_lowercase())
-                    }
-                    TorrentColumn::Size => a.size.cmp(&b.size),
-                    TorrentColumn::Seeders => a.seeders.cmp(&b.seeders),
-                    TorrentColumn::Leechers => a.leechers.cmp(&b.leechers),
-                    // An older date is a greater age.
-                    TorrentColumn::Age => b.published.cmp(&a.published),
-                };
-                if descending { order.reverse() } else { order }
-            });
-        }
+        let (column, descending) = self.torrent_sort;
+        out.sort_by(|a, b| {
+            let (a, b) = (&t[*a], &t[*b]);
+            let order = match column {
+                TorrentColumn::Name => a.raw_title.to_lowercase().cmp(&b.raw_title.to_lowercase()),
+                TorrentColumn::Size => a.size.cmp(&b.size),
+                TorrentColumn::Seeders => a.seeders.cmp(&b.seeders),
+                TorrentColumn::Leechers => a.leechers.cmp(&b.leechers),
+                // An older date is a greater age.
+                TorrentColumn::Age => known_date(b).cmp(&known_date(a)),
+            };
+            if descending { order.reverse() } else { order }
+        });
         out
     }
 
-    /// A click on a column header: sort by that column, then the other way,
-    /// then by the best match again.
+    /// A click on a column header: sort by that column. A second click
+    /// sorts the other way.
     fn sort_torrents_by(&mut self, column: TorrentColumn, cx: &mut Context<Self>) {
-        let first = column.starts_descending();
         self.torrent_sort = match self.torrent_sort {
-            Some((c, d)) if c == column && d == first => Some((column, !first)),
-            Some((c, _)) if c == column => None,
-            _ => Some((column, first)),
+            (c, d) if c == column => (column, !d),
+            _ => (column, column.starts_descending()),
         };
         self.reset_rows();
         cx.notify();
@@ -985,18 +979,20 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let count = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or("?".into());
+        let count = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
         let mut detail = vec![t.platform.name().to_string()];
         if t.pack {
             detail.push("Full set".into());
         }
         detail.push(t.indexers.join(", "));
-        let label = match self.settings.torrent.action {
-            TorrentAction::Builtin if !t.pack => "Download",
-            TorrentAction::Builtin | TorrentAction::File => ".torrent",
-            TorrentAction::Open => "Open",
-            TorrentAction::Prowlarr => "Send",
+        // The first choice of the Get menu does the torrent.action setting.
+        let action_label = match self.settings.torrent.action {
+            TorrentAction::Builtin if !t.pack => "Download with ROMFetcher",
+            TorrentAction::Builtin | TorrentAction::File => "Download .torrent file",
+            TorrentAction::Open => "Open in torrent app",
+            TorrentAction::Prowlarr => "Send to Prowlarr",
         };
+        let me = cx.entity();
         let cell = |column: TorrentColumn, text: String| {
             div()
                 .flex_none()
@@ -1037,7 +1033,7 @@ impl MainView {
             )
             .child(cell(
                 TorrentColumn::Size,
-                t.size.map(human_size).unwrap_or("?".into()),
+                t.size.map(human_size).unwrap_or_default(),
             ))
             .child(
                 cell(TorrentColumn::Seeders, count(t.seeders))
@@ -1048,7 +1044,7 @@ impl MainView {
             .child(
                 cell(
                     TorrentColumn::Age,
-                    t.published.as_deref().and_then(age).unwrap_or("?".into()),
+                    t.published.as_deref().and_then(age).unwrap_or_default(),
                 )
                 .text_color(theme.muted_foreground),
             )
@@ -1059,22 +1055,25 @@ impl MainView {
                     .justify_end()
                     .gap_1()
                     .child(
-                        Button::new(("torrent", index))
-                            .label(label)
+                        Button::new(("torrent-get", index))
+                            .label("Get")
                             .small()
-                            .outline()
-                            .w(px(80.))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.get_torrent(index, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new(("magnet", index))
-                            .label("Magnet")
-                            .small()
-                            .outline()
-                            .w(px(80.))
-                            .on_click(cx.listener(move |this, _, _, cx| this.magnet(index, cx))),
+                            .primary()
+                            .dropdown_caret(true)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                                menu.item(PopupMenuItem::new(action_label).on_click(
+                                    window.listener_for(&me, move |this, _, _, cx| {
+                                        this.get_torrent(index, cx)
+                                    }),
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Open magnet link").on_click(
+                                        window.listener_for(&me, move |this, _, _, cx| {
+                                            this.magnet(index, cx)
+                                        }),
+                                    ),
+                                )
+                            }),
                     ),
             )
     }
@@ -1094,8 +1093,8 @@ impl MainView {
             .text_color(theme.muted_foreground);
         for column in TORRENT_COLUMNS {
             let arrow = match self.torrent_sort {
-                Some((c, true)) if c == column => " \u{25bc}",
-                Some((c, false)) if c == column => " \u{25b2}",
+                (c, true) if c == column => " \u{25bc}",
+                (c, false) if c == column => " \u{25b2}",
                 _ => "",
             };
             let active = !arrow.is_empty();
@@ -1111,26 +1110,8 @@ impl MainView {
                 Some(w) => h_flex().flex_none().w(w).justify_end().child(title),
             });
         }
-        header.child(
-            div()
-                .flex_none()
-                .w(px(TORRENT_BUTTONS_WIDTH))
-                .text_right()
-                .when(self.torrent_sort.is_some(), |el| {
-                    el.child(
-                        div()
-                            .id("sort-best")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("Best match")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.torrent_sort = None;
-                                this.reset_rows();
-                                cx.notify();
-                            })),
-                    )
-                }),
-        )
+        // The column of the Get buttons has no header.
+        header.child(div().flex_none().w(px(TORRENT_BUTTONS_WIDTH)))
     }
 
     /// One download: title, site, state, buttons and a progress bar. The
@@ -1791,6 +1772,11 @@ fn age(published: &str) -> Option<String> {
         31..365 => plural(days / 30, "month"),
         _ => plural(days / 365, "year"),
     })
+}
+
+/// The date of a torrent, when the site gave one.
+fn known_date(t: &TorrentHit) -> Option<&str> {
+    t.published.as_deref().filter(|p| age(p).is_some())
 }
 
 /// Days from 1970-01-01 to a date (Howard Hinnant's algorithm).
