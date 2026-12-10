@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.0.8
 
 - Each torrent row has one **Get** button. It opens a menu with **Download .torrent file** (or the
   other `torrent.action`) and **Open magnet link**.
 - The torrent table has no "Best match" order. A second click on a column header sorts the other way.
+- Values that a site does not give, for example the age, are empty and not "?". A row from more than
+  one site shows the oldest date, and rows with no age go last when you sort by Age.
 
 ## 0.0.7
 
