@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.6
 
 - The Windows icon is larger. Its dark blue body fills the whole square and has a light edge, and
   the cartridge is larger. Earlier, the body had a margin and was almost invisible on a dark taskbar,
