@@ -49,6 +49,9 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// nobody used the keyboard or the mouse for this time.
 const UPDATE_IDLE: Duration = Duration::from_secs(10 * 60);
 
+/// The smallest window width that shows all buttons and table columns.
+const MIN_WINDOW_WIDTH: f32 = 760.;
+
 /// The rows that a tab shows first. Scrolling near the end shows more.
 const PAGE: usize = 16;
 /// The regions that come first in the region filter.
@@ -2200,8 +2203,23 @@ impl Render for MainView {
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    // The two result tabs, as one switch in the centre.
-                    .child(h_flex().justify_center().px_4().pt_1().pb_2().child(tabs))
+                    // The two result tabs at the left, and the app version
+                    // at the right.
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .px_4()
+                            .pt_1()
+                            .pb_2()
+                            .child(tabs)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(concat!("ROMFetcher ", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    )
                     // The filters of the open tab, on their own row below
                     // the tabs, so that they clearly belong to that tab.
                     .child(
@@ -2394,6 +2412,9 @@ fn main() {
         .detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(size(px(900.), px(640.)), cx)),
+            // Narrower windows cut the buttons of the filter row and the
+            // torrent table.
+            window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(420.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("ROMFetcher".into()),
                 ..Default::default()

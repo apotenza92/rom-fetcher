@@ -2,6 +2,9 @@
 
 ## 0.0.8
 
+- The window shows the app version at the right end of the tab row. The ROM & ISO Sites and Torrents
+  tabs are at the left.
+- The window is at least 760 pixels wide, so that all buttons and table columns show.
 - Each torrent row has one **Get** button. It opens a menu with **Download .torrent file** (or the
   other `torrent.action`) and **Open magnet link**.
 - The torrent table has no "Best match" order. A second click on a column header sorts the other way.
