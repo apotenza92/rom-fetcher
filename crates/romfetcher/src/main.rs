@@ -25,6 +25,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::popover::Popover;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tab::{Tab, TabBar};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Root, Sizable as _, Theme, h_flex, v_flex,
 };
@@ -1821,41 +1822,31 @@ impl Render for MainView {
         let mut torrent_header = None;
         let mut shown = 0;
         let mut total = 0;
-        // The progress or the errors of the open tab, above its results.
-        let tab_status: Option<String> = match self.tab {
+        // The progress or the errors of the open tab. They show in grey at
+        // the right of the tabs.
+        let mut tab_status: Option<String> = match self.tab {
             ResultsTab::Sites if self.searching => Some("Searching ROM & ISO sites\u{2026}".into()),
             ResultsTab::Sites => self.games_status.clone().filter(|t| !t.is_empty()),
+            // When the ROM & ISO sites found nothing, ROMFetcher searches the
+            // torrent sites and says so until the search ends.
+            ResultsTab::Torrents if self.torrents_pending && self.auto_torrents => {
+                Some("No results on the ROM & ISO sites. Searching torrent sites\u{2026}".into())
+            }
             ResultsTab::Torrents if self.torrents_pending => {
                 Some("Searching torrent sites\u{2026}".into())
             }
             ResultsTab::Torrents => self.torrents_status.clone().filter(|t| !t.is_empty()),
         };
-        // The notes of the open tab stay above the results and the column
-        // headers.
-        let mut top = v_flex().flex_none();
-        if self.auto_torrents && self.tab == ResultsTab::Torrents {
-            top = top.child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("No results found on ROM & ISO Sites, will search Torrents instead"),
-            );
-        }
-        if let Some(text) = tab_status {
-            top = top.child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(text),
-            );
-        }
+        // A note for an empty tab joins the grey status at the right of the
+        // tabs, so that it takes no room from the results.
+        let mut add_status = |text: &str| {
+            tab_status = Some(match tab_status.take() {
+                Some(t) => format!("{text} {t}"),
+                None => text.to_string(),
+            });
+        };
         if self.search_id == 0 && self.tab == ResultsTab::Sites {
-            list = list.child(note("Type a game name and press Enter.".into()));
+            add_status("Type a game name and press Enter.");
         }
         match self.tab {
             ResultsTab::Sites => {
@@ -1863,11 +1854,11 @@ impl Render for MainView {
                 total = visible.len();
                 let sites_done = self.games_status.is_some();
                 if sites_done && visible.is_empty() {
-                    list = list.child(note(if self.games.is_empty() {
-                        "No results on the ROM & ISO sites.".into()
+                    add_status(if self.games.is_empty() {
+                        "No results on the ROM & ISO sites."
                     } else {
-                        "No results with these filters.".into()
-                    }));
+                        "No results with these filters."
+                    });
                 }
                 let rows: Vec<AnyElement> = visible
                     .iter()
@@ -1943,11 +1934,11 @@ impl Render for MainView {
                 total = visible.len();
                 let done = self.search_id > 0 && !self.torrents_pending;
                 if done && visible.is_empty() {
-                    list = list.child(note(if self.torrents.is_empty() {
-                        "No torrents.".into()
+                    add_status(if self.torrents.is_empty() {
+                        "No torrents."
                     } else {
-                        "No torrents with these filters.".into()
-                    }));
+                        "No torrents with these filters."
+                    });
                 }
                 if !visible.is_empty() {
                     torrent_header = Some(self.render_torrent_header(cx).into_any_element());
@@ -1964,6 +1955,18 @@ impl Render for MainView {
                 list = list.children(rows);
             }
         }
+        let status_label = tab_status.map(|text| {
+            let full: SharedString = text.into();
+            div()
+                .id("tab-status")
+                .flex_1()
+                .min_w_0()
+                .text_sm()
+                .text_color(muted)
+                .truncate()
+                .child(full.clone())
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        });
         if total > shown {
             list = list.child(
                 div().px_4().py_3().child(
@@ -2212,9 +2215,13 @@ impl Render for MainView {
                             .px_4()
                             .pt_1()
                             .pb_2()
+                            .gap_3()
                             .child(tabs)
+                            .children(status_label)
                             .child(
                                 div()
+                                    .flex_none()
+                                    .ml_auto()
                                     .text_xs()
                                     .text_color(muted)
                                     .child(concat!("ROMFetcher ", env!("CARGO_PKG_VERSION"))),
@@ -2234,7 +2241,6 @@ impl Render for MainView {
                             .child(filters)
                             .child(right_end),
                     )
-                    .child(top)
                     .children(torrent_header)
                     .child(
                         div().flex_1().min_h_0().child(
