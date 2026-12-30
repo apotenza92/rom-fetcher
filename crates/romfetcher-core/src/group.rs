@@ -9,6 +9,7 @@
 //! 4. Versions are ranked by region preference, release status, revision
 //!    and source; groups are ranked by search score.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -164,13 +165,24 @@ pub fn group_results(query: &str, entries: Vec<RomEntry>, settings: &Settings) -
 
     // Step 1: merge identical files into parts.
     let mut parts: Vec<Part> = Vec::new();
+    // The match key of each part's first row, made at most once and only when
+    // a file name or size is missing.
+    let mut keys: Vec<OnceCell<String>> = Vec::new();
     for entry in entries.into_iter().filter(|e| !hidden(e, &settings.hide)) {
-        match parts.iter_mut().find(|p| same_file(p.best(), &entry)) {
-            Some(p) => p.mirrors.push(entry),
-            None => parts.push(Part {
-                disc: entry.parsed.disc,
-                mirrors: vec![entry],
-            }),
+        let key = OnceCell::new();
+        let found = parts
+            .iter()
+            .zip(&keys)
+            .position(|(p, part_key)| same_file(p.best(), part_key, &entry, &key));
+        match found {
+            Some(i) => parts[i].mirrors.push(entry),
+            None => {
+                parts.push(Part {
+                    disc: entry.parsed.disc,
+                    mirrors: vec![entry],
+                });
+                keys.push(key);
+            }
         }
     }
     for p in &mut parts {
@@ -286,7 +298,12 @@ fn release_key(name: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn same_file(a: &RomEntry, b: &RomEntry) -> bool {
+fn same_file(
+    a: &RomEntry,
+    a_key: &OnceCell<String>,
+    b: &RomEntry,
+    b_key: &OnceCell<String>,
+) -> bool {
     if a.platform != b.platform {
         return false;
     }
@@ -299,7 +316,8 @@ fn same_file(a: &RomEntry, b: &RomEntry) -> bool {
         // revision, disc and status on two different sites.
         _ => {
             a.source != b.source
-                && match_key(&a.parsed.title) == match_key(&b.parsed.title)
+                && a_key.get_or_init(|| match_key(&a.parsed.title))
+                    == b_key.get_or_init(|| match_key(&b.parsed.title))
                 && same_regions(&a.parsed.regions, &b.parsed.regions)
                 && a.parsed.revision == b.parsed.revision
                 && a.parsed.disc == b.parsed.disc
@@ -393,6 +411,26 @@ mod tests {
         assert_eq!(g.best().regions(), &[Region::Usa]);
         assert_eq!(g.best().parts[0].mirrors.len(), 2);
         assert_eq!(g.best().label(), "USA");
+    }
+
+    #[test]
+    fn missing_names_use_the_matching_part_after_other_parts_and_mirrors() {
+        let mut rows = Vec::new();
+        for title in ["River Run (USA)", "Sky Track (USA)", "Forest Trail (USA)"] {
+            rows.push(entry(SourceId::InternetArchive, title, None));
+        }
+        for title in ["Sky Track (USA)", "Forest Trail (USA)", "River Run (USA)"] {
+            let mut other = entry(SourceId::Vimm, title, None);
+            other.file_name = None;
+            rows.push(other);
+        }
+        let groups = group_results("", rows, &Settings::default());
+        assert_eq!(groups.len(), 3);
+        for group in groups {
+            let mirrors = &group.best().parts[0].mirrors;
+            assert_eq!(mirrors.len(), 2);
+            assert_eq!(mirrors[0].name, mirrors[1].name);
+        }
     }
 
     #[test]
