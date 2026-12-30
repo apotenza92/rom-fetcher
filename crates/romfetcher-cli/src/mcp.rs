@@ -426,7 +426,7 @@ impl Server {
         api::set_setting(&mut settings, key, value)?;
         settings.save(&self.paths.settings_file)?;
         self.settings = settings;
-        Ok(json!({ "updated": key, "settings": self.settings }))
+        Ok(json!({ "updated": key, "settings": self.settings.redacted() }))
     }
 }
 
@@ -447,4 +447,42 @@ fn prefix_ids(value: &mut Value, search: u32) {
         Value::Array(items) => items.iter_mut().for_each(|v| prefix_ids(v, search)),
         _ => {}
     }
+}
+
+#[test]
+fn update_setting_hides_the_saved_key_in_both_response_formats() -> anyhow::Result<()> {
+    let root = std::env::temp_dir().join(format!("romfetcher-mcp-{}", std::process::id()));
+    std::fs::create_dir(&root)?;
+    let paths = AppPaths {
+        settings_file: root.join("settings.json"),
+        cache_dir: root.join("cache"),
+        data_dir: root.join("data"),
+    };
+    let mut settings = Settings::default();
+    settings.prowlarr.api_key = "synthetic-mcp-test-key".into();
+    settings.save(&paths.settings_file)?;
+    let mut server = Server {
+        engine: Engine::new(&paths, &settings),
+        settings,
+        paths,
+        searches: HashMap::new(),
+        next_search: 1,
+    };
+    let response = server.call_tool(&json!({
+        "name": "update_setting",
+        "arguments": { "key": "download_dir", "value": "test-downloads" }
+    }));
+    let saved = Settings::load(&server.paths.settings_file)?;
+    drop(server);
+    std::fs::remove_dir_all(root)?;
+
+    assert_eq!(saved.prowlarr.api_key, "synthetic-mcp-test-key");
+    assert_eq!(saved.download_dir, std::path::Path::new("test-downloads"));
+    assert_eq!(response["isError"], false);
+    assert_eq!(
+        response["structuredContent"]["settings"],
+        json!(saved.redacted())
+    );
+    assert!(!response.to_string().contains(&saved.prowlarr.api_key));
+    Ok(())
 }
