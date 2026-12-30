@@ -62,7 +62,8 @@ jobs:
           key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-${{ matrix.target }}-
       - name: Test
-        run: cargo test --locked -p romfetcher-core -p romfetcher-cli
+        # Avoid optimising dependencies twice. The release build keeps its own profile.
+        run: cargo --config "profile.test.package.'*'.opt-level=0" test --locked -p romfetcher-core -p romfetcher-cli
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p romfetcher -p romfetcher-cli
       - name: Package (Windows)
