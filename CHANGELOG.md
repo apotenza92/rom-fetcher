@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.9
+
+- Hide sensitive settings in replies to MCP settings updates.
+- Reuse normalised titles when grouping search results.
+
 ## 0.0.8
 
 - The window shows the app version at the right end of the tab row. The ROM & ISO Sites and Torrents
